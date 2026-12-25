@@ -212,6 +212,8 @@ export class ProtectedPaymentEngine {
   private readonly idempotency = new Map<string, { hash: string; journalIds: string[] }>();
   private readonly reminders = new Map<string, number[]>();
   private readonly shareTimes = new Map<string, number[]>();
+  /** Grants issued per agreement, for unique grant ids. Not a ledger — never a source of truth. */
+  private readonly shareSequence = new Map<string, number>();
   private readonly config: EngineConfig;
   private sequence = 0;
   private timeSeconds = 1_700_000_000;
@@ -1615,6 +1617,7 @@ export class ProtectedPaymentEngine {
       secret: this.config.shareSecret,
       issuedAt: this.isoNow(),
       ttlSeconds: input.ttlSeconds ?? DEFAULT_GRANT_TTL_SECONDS,
+      sequence: (this.shareSequence.get(draft.escrowId) ?? 0) + 1,
     });
     const uri = shortLinkFor(grant);
     const recipientIsBuyer = actor.id === draft.terms.buyerPartyId;
@@ -1653,6 +1656,7 @@ export class ProtectedPaymentEngine {
     draft.shareGrants = [...draft.shareGrants, grant];
     recent.push(this.timeSeconds);
     this.shareTimes.set(draft.escrowId, recent);
+    this.shareSequence.set(draft.escrowId, (this.shareSequence.get(draft.escrowId) ?? 0) + 1);
 
     const event: OutboxEvent = {
       eventId: `OBE-${this.nextId('obe')}`,

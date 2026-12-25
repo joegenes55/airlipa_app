@@ -110,8 +110,9 @@ test('opens SMS verification from account setup', async () => {
 test('logs in and opens the wallet dashboard', async () => {
   const renderer = await renderApp();
   await login(renderer);
-  expect(showsText(renderer, 'Habari, Neema')).toBe(true);
-  expect(showsText(renderer, 'TZS 482,500')).toBe(true);
+  expect(containsText(renderer, 'Habari, Neema')).toBe(true);
+  // The dashboard renders the balance inside an interpolated line, so match on the fragment.
+  expect(containsText(renderer, 'TZS 482,500')).toBe(true);
 });
 
 test('completes identity review and returns to login', async () => {
@@ -123,13 +124,13 @@ test('completes identity review and returns to login', async () => {
   expect(showsText(renderer, 'Verification in review')).toBe(true);
   await pressButton(renderer, 'Continue to login');
   await submitCredentials(renderer);
-  expect(showsText(renderer, 'Habari, Neema')).toBe(true);
+  expect(containsText(renderer, 'Habari, Neema')).toBe(true);
 });
 
 test('sends a transfer through review and confirmation', async () => {
   const renderer = await renderApp();
   await login(renderer);
-  await pressButton(renderer, 'Send money');
+  await pressButton(renderer, 'Send');
   await pressButton(renderer, 'Continue');
   await pressButton(renderer, 'Review transfer');
   await pressButton(renderer, 'Continue to confirmation');
@@ -137,14 +138,35 @@ test('sends a transfer through review and confirmation', async () => {
   expect(showsText(renderer, 'Transfer successful')).toBe(true);
 });
 
-test('completes a withdrawal and shows its receipt', async () => {
+test('adds money and shows a top-up receipt', async () => {
   const renderer = await renderApp();
   await login(renderer);
-  await pressButton(renderer, 'Withdraw');
+  await pressButton(renderer, 'Add money');
+  await setField(renderer, 'Amount in Tanzanian shillings', '50000');
+  await setField(renderer, 'Account or mobile number', '0754 000 111');
   await pressButton(renderer, 'Continue to review');
-  await pressButton(renderer, 'Review withdrawal');
-  await pressButton(renderer, 'Review withdrawal');
-  expect(showsText(renderer, 'Withdrawal successful')).toBe(true);
+  expect(containsText(renderer, 'Wallet after this')).toBe(true);
+  // A top-up must have no fee and must not claim to move protected money.
+  expect(containsText(renderer, 'TZS 0')).toBe(true);
+  await pressButton(renderer, 'Authorize top-up');
+  await pressButton(renderer, 'Add TZS 50,000');
+  expect(showsText(renderer, 'Money added')).toBe(true);
+  await pressButton(renderer, 'Back to home');
+  // The balance went up by the top-up, not down.
+  expect(containsText(renderer, 'TZS 532,500')).toBe(true);
+});
+
+test('refuses a top-up below the minimum without changing the balance', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Add money');
+  await setField(renderer, 'Amount in Tanzanian shillings', '500');
+  await pressButton(renderer, 'Continue to review');
+  expect(containsText(renderer, 'Enter an amount of TZS 1,000 or more')).toBe(true);
+  // Rejected before the review step, so nothing was committed to the ledger.
+  expect(containsText(renderer, '2 / 3 · REVIEW')).toBe(false);
+  await pressButton(renderer, 'Go back');
+  expect(containsText(renderer, 'TZS 482,500')).toBe(true);
 });
 
 test('completes a bill payment and shows its receipt', async () => {
@@ -168,7 +190,7 @@ async function openFundedDetail(
   amount = '120000',
 ) {
   await login(renderer);
-  await pressButton(renderer, 'Protected payments');
+  await pressButton(renderer, 'See protected payments');
   await pressButton(renderer, 'Start a protected payment');
   await setField(renderer, 'Amount in Tanzanian shillings', amount);
   await pressButton(renderer, 'Review terms and fees');
@@ -201,7 +223,7 @@ test('walks a protected payment from draft to funded through the UI', async () =
   const renderer = await renderApp();
   await login(renderer);
 
-  await pressButton(renderer, 'Protected payments');
+  await pressButton(renderer, 'See protected payments');
   await pressButton(renderer, 'Start a protected payment');
 
   await setField(renderer, 'Amount in Tanzanian shillings', '250000');
@@ -228,7 +250,7 @@ test('walks a protected payment from draft to funded through the UI', async () =
 test('protects value, disputes it and records the freeze in the ledger', async () => {
   const renderer = await renderApp();
   await login(renderer);
-  await pressButton(renderer, 'Protected payments');
+  await pressButton(renderer, 'See protected payments');
   await pressButton(renderer, 'Start a protected payment');
   await setField(renderer, 'Amount in Tanzanian shillings', '120000');
   await pressButton(renderer, 'Review terms and fees');
@@ -259,7 +281,7 @@ test('protects value, disputes it and records the freeze in the ledger', async (
 test('surfaces a rejection instead of silently ignoring an illegal transition', async () => {
   const renderer = await renderApp();
   await login(renderer);
-  await pressButton(renderer, 'Protected payments');
+  await pressButton(renderer, 'See protected payments');
   await pressButton(renderer, 'Start a protected payment');
   await setField(renderer, 'Amount in Tanzanian shillings', '999');
   await pressButton(renderer, 'Review terms and fees');
@@ -283,7 +305,7 @@ test('customer-facing copy never markets the service as escrow (FR-M06-09)', asy
   scan();
 
   await submitCredentials(renderer);
-  await pressButton(renderer, 'Protected payments');
+  await pressButton(renderer, 'See protected payments');
   scan();
 
   await pressButton(renderer, 'Start a protected payment');
@@ -441,7 +463,7 @@ test('local, international and trunk forms of one number all sign in', async () 
   await setField(renderer, 'Mobile number', '0754 000 111');
   expect(containsText(renderer, 'Recognised as +255 754 000 111')).toBe(true);
   await submitCredentials(renderer);
-  expect(showsText(renderer, 'Habari, Neema')).toBe(true);
+  expect(containsText(renderer, 'Habari, Neema')).toBe(true);
 });
 
 test('the email route swaps the identifier field and still signs in', async () => {
@@ -452,7 +474,7 @@ test('the email route swaps the identifier field and still signs in', async () =
   expect(showsText(renderer, 'Email address')).toBe(true);
 
   await submitCredentials(renderer);
-  expect(showsText(renderer, 'Habari, Neema')).toBe(true);
+  expect(containsText(renderer, 'Habari, Neema')).toBe(true);
 });
 
 test('sign-in rejects a bad identifier or a short password before doing anything', async () => {
@@ -463,17 +485,17 @@ test('sign-in rejects a bad identifier or a short password before doing anything
   await setField(renderer, 'Password', 'password123');
   await pressButton(renderer, 'Log in');
   expect(containsText(renderer, 'Enter the mobile number on your account')).toBe(true);
-  expect(showsText(renderer, 'Habari, Neema')).toBe(false);
+  expect(containsText(renderer, 'Habari, Neema')).toBe(false);
 
   await setField(renderer, 'Mobile number', '0754 000 111');
   await setField(renderer, 'Password', 'short');
   await pressButton(renderer, 'Log in');
   expect(containsText(renderer, 'Enter your password (at least 8 characters)')).toBe(true);
-  expect(showsText(renderer, 'Habari, Neema')).toBe(false);
+  expect(containsText(renderer, 'Habari, Neema')).toBe(false);
 
   await setField(renderer, 'Password', 'password123');
   await pressButton(renderer, 'Log in');
-  expect(showsText(renderer, 'Habari, Neema')).toBe(true);
+  expect(containsText(renderer, 'Habari, Neema')).toBe(true);
 });
 
 test('recovery offers the same two routes and validates the destination first', async () => {
@@ -499,4 +521,53 @@ test('recovery offers the same two routes and validates the destination first', 
   await pressButton(renderer, 'Sign in with email');
   expect(showsText(renderer, 'Mobile number')).toBe(false);
   expect(showsText(renderer, 'Email address')).toBe(true);
+});
+
+// ---------------------------------------------------------------------------
+// Dashboard layout (card-led home) + the withdraw → Add Money relabel.
+// ---------------------------------------------------------------------------
+
+function hasButton(
+  renderer: ReactTestRenderer.ReactTestRenderer,
+  label: string,
+) {
+  return renderer.root
+    .findAllByProps({ accessibilityLabel: label })
+    .some(node => typeof node.props.onPress === 'function');
+}
+
+test('the dashboard offers four tabs and no withdrawal action', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  expect(hasButton(renderer, 'Home')).toBe(true);
+  expect(hasButton(renderer, 'Payment')).toBe(true);
+  expect(hasButton(renderer, 'Message')).toBe(true);
+  expect(hasButton(renderer, 'Account')).toBe(true);
+  // The action on this screen adds money, so it must not be labelled as taking money out.
+  expect(hasButton(renderer, 'Withdraw')).toBe(false);
+  expect(hasButton(renderer, 'Add money')).toBe(true);
+});
+
+test('the bottom tabs reach payment, message and account', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Payment');
+  expect(containsText(renderer, 'RECIPIENT DETAILS')).toBe(true);
+  // A money-movement flow deliberately drops the tab bar, so the user cannot
+  // wander off mid-transfer and lose the amount they typed.
+  expect(hasButton(renderer, 'Message')).toBe(false);
+  await pressButton(renderer, 'Go back');
+  await pressButton(renderer, 'Message');
+  expect(containsText(renderer, 'Notifications')).toBe(true);
+  await pressButton(renderer, 'Account');
+  expect(containsText(renderer, 'Log out')).toBe(true);
+});
+
+test('protected payments keep the dominant slot on the dashboard', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  // The hero band is the one large card on the screen, above recent activity.
+  expect(hasButton(renderer, 'See protected payments')).toBe(true);
+  expect(containsText(renderer, 'Nothing protected yet')).toBe(true);
+  expect(containsText(renderer, 'only after you confirm it arrived')).toBe(true);
 });
