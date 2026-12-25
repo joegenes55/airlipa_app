@@ -128,6 +128,17 @@ test('the SMS template fits a single GSM-7 segment', () => {
   expect(templateId).toBe('PP-SHARE-002/en');
 });
 
+test('the SMS template survives the largest plausible amount and reference', () => {
+  // Guards the copy itself, not just the fixture: an edit that adds a sentence would silently
+  // turn every share into a multipart SMS and cost the customer two texts.
+  const stress = { ...VARS, humanReference: 'PP-A9QK-7Z', amountLabel: 'TZS 1,234,567,890' };
+  const { text } = renderShareMessage('SMS', stress);
+  const sizing = smsSegmentCount(text);
+  expect(sizing.segments).toBe(1);
+  expect(sizing.chars).toBeLessThanOrEqual(160);
+  expect(inspectSharePayload({ text, uri: stress.uri, channel: 'SMS' })).toEqual([]);
+});
+
 test('channel templates carry the link and the not-proof-of-payment line', () => {
   for (const channel of ['SMS', 'WHATSAPP'] as const) {
     const { text } = renderShareMessage(channel, VARS);
