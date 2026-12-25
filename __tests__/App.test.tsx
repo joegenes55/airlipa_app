@@ -51,6 +51,32 @@ async function setField(
   });
 }
 
+function amountInputField(renderer: ReactTestRenderer.ReactTestRenderer) {
+  const input = renderer.root
+    .findAllByProps({ accessibilityLabel: 'Amount in Tanzanian shillings' })
+    .find(node => typeof node.props.onChangeText === 'function');
+  expect(input).toBeDefined();
+  return input!;
+}
+
+function hasInput(
+  renderer: ReactTestRenderer.ReactTestRenderer,
+  label: string,
+): boolean {
+  return renderer.root
+    .findAllByProps({ accessibilityLabel: label })
+    .some(node => typeof node.props.onChangeText === 'function');
+}
+
+function pressableWithLabel(
+  renderer: ReactTestRenderer.ReactTestRenderer,
+  label: string,
+) {
+  return renderer.root
+    .findAllByProps({ accessibilityLabel: label })
+    .find(node => typeof node.props.onPress === 'function');
+}
+
 /** All rendered strings, with React's split children flattened back into one line each. */
 function renderedTexts(renderer: ReactTestRenderer.ReactTestRenderer): string[] {
   const flatten = (children: unknown): string => {
@@ -141,14 +167,17 @@ test('sends a transfer through review and confirmation', async () => {
   expect(showsText(renderer, 'Transfer successful')).toBe(true);
 });
 
-test('adds money and shows a top-up receipt', async () => {
+test('adds money from a tapped provider and shows a top-up receipt', async () => {
   const renderer = await renderApp();
   await login(renderer);
   await pressButton(renderer, 'Add money');
+  await pressButton(renderer, 'M-PESA');
   await setField(renderer, 'Amount in Tanzanian shillings', '50000');
-  await setField(renderer, 'Account or mobile number', '0754 000 111');
-  await pressButton(renderer, 'Continue to review');
+  await pressButton(renderer, 'Continue');
   expect(containsText(renderer, 'Wallet after this')).toBe(true);
+  // The provider that was tapped is what the summary carries - nothing the user typed.
+  expect(containsText(renderer, 'Coming from')).toBe(true);
+  expect(containsText(renderer, 'M-PESA')).toBe(true);
   // A top-up must have no fee and must not claim to move protected money.
   expect(containsText(renderer, 'TZS 0')).toBe(true);
   await pressButton(renderer, 'Authorize top-up');
@@ -157,19 +186,77 @@ test('adds money and shows a top-up receipt', async () => {
   await pressButton(renderer, 'Back to home');
   // The balance went up by the top-up, not down.
   expect(containsText(renderer, 'TZS 532,500')).toBe(true);
+  // The ledger row names the chosen provider as its detail.
+  expect(containsText(renderer, 'Wallet top-up')).toBe(true);
 });
 
 test('refuses a top-up below the minimum without changing the balance', async () => {
   const renderer = await renderApp();
   await login(renderer);
   await pressButton(renderer, 'Add money');
+  await pressButton(renderer, 'Airtel Money');
   await setField(renderer, 'Amount in Tanzanian shillings', '500');
-  await pressButton(renderer, 'Continue to review');
+  await pressButton(renderer, 'Continue');
   expect(containsText(renderer, 'Enter an amount of TZS 1,000 or more')).toBe(true);
   // Rejected before the review step, so nothing was committed to the ledger.
   expect(containsText(renderer, '2 / 3 · REVIEW')).toBe(false);
   await pressButton(renderer, 'Go back');
   expect(containsText(renderer, 'TZS 482,500')).toBe(true);
+});
+
+test('the top-up source is four tappable providers, never a typed field', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Add money');
+  for (const name of ['Airtel Money', 'M-PESA', 'Mix by YAS', 'HaloPesa']) {
+    const tile = pressableWithLabel(renderer, name);
+    expect(tile).toBeDefined();
+    // Nothing is pre-selected: a default provider would be a guess about where the user's money lives.
+    expect(tile!.props.accessibilityState).toEqual({ selected: false });
+  }
+  // The two inputs this screen used to have are gone, along with the sentence that explained them.
+  expect(hasInput(renderer, 'Money from')).toBe(false);
+  expect(hasInput(renderer, 'Account or mobile number')).toBe(false);
+  expect(containsText(renderer, 'Choose the account the money comes from')).toBe(false);
+  expect(containsText(renderer, 'How long it takes')).toBe(false);
+  // Pressing on without a provider is refused here, not on the next screen.
+  await pressButton(renderer, 'Continue');
+  expect(containsText(renderer, 'Pick which provider you are adding money from')).toBe(true);
+  expect(containsText(renderer, '2 / 3 · REVIEW')).toBe(false);
+});
+
+test('picking a provider updates the amount summary in place', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Add money');
+  expect(hostNodes(renderer, 'deposit-preview')).toEqual([]);
+  expect(containsText(renderer, 'confirms the top-up')).toBe(false);
+
+  await pressButton(renderer, 'HaloPesa');
+  expect(containsText(renderer, 'HaloPesa confirms the top-up')).toBe(true);
+  const tile = pressableWithLabel(renderer, 'HaloPesa');
+  expect(tile!.props.accessibilityState).toEqual({ selected: true });
+  // The seeded amount (TZS 50,000) against the current balance (TZS 482,500), without another tap.
+  expect(containsText(renderer, 'TZS 532,500')).toBe(true);
+  expect(containsText(renderer, 'From HaloPesa · no top-up fee')).toBe(true);
+
+  // A quick amount rewrites both the field and the preview.
+  await pressButton(renderer, 'TZS 25,000');
+  expect(containsText(renderer, 'TZS 507,500')).toBe(true);
+  // And the old label on the primary action is retired: it goes to review, it does not say so.
+  expect(hasButton(renderer, 'Continue to review')).toBe(false);
+});
+
+test('the amount field strips non-digits and shows the grouped value', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Add money');
+  const input = amountInputField(renderer);
+  await ReactTestRenderer.act(() => {
+    input.props.onChangeText('1a2,3B4000');
+  });
+  // Grouping is display only - the state the validators read stays digits-only.
+  expect(input.props.value).toBe('1,234,000');
 });
 
 test('completes a bill payment and shows its receipt', async () => {
