@@ -16,6 +16,11 @@ import {
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
 import {
+  canReceiveSms,
+  formatMsisdn,
+  isTanzanianMobile,
+} from './src/phone';
+import {
   ProtectedPaymentEngine,
   createPilotDraft,
   envelope,
@@ -205,6 +210,9 @@ function AppContent() {
   const [registerPassword, setRegisterPassword] = useState('');
   const [registerConfirm, setRegisterConfirm] = useState('');
   const [registerError, setRegisterError] = useState('');
+  const [loginMethod, setLoginMethod] = useState<'MOBILE' | 'EMAIL'>('MOBILE');
+  const [loginError, setLoginError] = useState('');
+  const [recoveryMethod, setRecoveryMethod] = useState<'MOBILE' | 'EMAIL'>('MOBILE');
   const [fullName, setFullName] = useState('Neema Joseph');
   const [phoneNumber, setPhoneNumber] = useState('0754 000 111');
   const [nationalId, setNationalId] = useState('');
@@ -491,9 +499,9 @@ function AppContent() {
     content = (
       <AuthShell onBack={() => setScreen('welcome')} step="01 — 03">
         <Text style={styles.kicker}>CREATE YOUR ACCOUNT</Text>
-        <Text style={styles.authHeadline}>Start with your email</Text>
+        <Text style={styles.authHeadline}>Your mobile, then your email</Text>
         <Text style={styles.authSub}>
-          We will send a verification code to confirm it is you.
+          Payment alerts and sign-in go to your mobile. Receipts and statements go to your email.
         </Text>
         <AuthField
           label="Full name"
@@ -501,6 +509,25 @@ function AppContent() {
           onChangeText={setFullName}
           placeholder="e.g. Neema Joseph"
         />
+        <AuthField
+          label="Mobile number"
+          value={phoneNumber}
+          onChangeText={value => {
+            setPhoneNumber(value);
+            if (registerError !== '') {
+              setRegisterError('');
+            }
+          }}
+          placeholder="0754 000 111"
+          keyboardType="phone-pad"
+        />
+        {phoneNumber.trim() !== '' && (
+          <Text style={styles.authFieldHint}>
+            {isTanzanianMobile(phoneNumber)
+              ? 'Saved as ' + formatMsisdn(phoneNumber)
+              : 'Not a Tanzanian mobile number yet'}
+          </Text>
+        )}
         <AuthField
           label="Email address"
           value={email}
@@ -535,6 +562,16 @@ function AppContent() {
               setRegisterError('Enter your full name to continue.');
               return;
             }
+            if (!isTanzanianMobile(phoneNumber)) {
+              setRegisterError(
+                'Enter a reachable Tanzanian mobile number, e.g. 0713 004 551 or +255 713 004 551.',
+              );
+              return;
+            }
+            if (!canReceiveSms(phoneNumber)) {
+              setRegisterError('This number cannot receive the verification SMS. Check the digits.');
+              return;
+            }
             if (!email.includes('@')) {
               setRegisterError('Enter a valid email address.');
               return;
@@ -548,6 +585,7 @@ function AppContent() {
               return;
             }
             setRegisterError('');
+            setPhoneNumber(formatMsisdn(phoneNumber));
             setPassword('');
             setScreen('verify');
           }}
@@ -561,10 +599,11 @@ function AppContent() {
   } else if (screen === 'verify') {
     content = (
       <AuthShell onBack={goBack} step="02 — 03">
-        <Text style={styles.kicker}>EMAIL VERIFICATION</Text>
-        <Text style={styles.authHeadline}>Check your inbox</Text>
+        <Text style={styles.kicker}>ACCOUNT VERIFICATION</Text>
+        <Text style={styles.authHeadline}>Check your phone</Text>
         <Text style={styles.authSub}>
-          We sent a 6-digit code to {email}. Enter it below to continue.
+          We sent a 6-digit code by SMS to {phoneNumber}, and a copy to {email}. Enter it below to
+          continue.
         </Text>
         <View style={styles.codeRow}>
           {code.map((digit, index) => (
@@ -599,7 +638,7 @@ function AppContent() {
           </Text>
         )}
         <AuthPrimaryButton
-          title="Verify email"
+          title="Verify account"
           onPress={() => {
             if (code.every(Boolean)) {
               setCodeMessage('Email verified. Your account is ready.');
@@ -629,33 +668,109 @@ function AppContent() {
         <Text style={styles.kicker}>WELCOME BACK</Text>
         <Text style={styles.authHeadline}>Log in to AirLipa</Text>
         <Text style={styles.authSub}>
-          Your money, made simple. Pick up right where you left off.
+          Use whichever detail you remember. Both reach the same account.
         </Text>
-        <AuthField
-          label="Email address"
-          value={email}
-          onChangeText={setEmail}
-          placeholder="name@example.com"
-          keyboardType="email-address"
-          autoCapitalize="none"
-        />
+
+        <Text style={styles.authMethodCaption}>SIGN IN WITH</Text>
+        <View style={styles.authMethodRow}>
+          <AuthMethodTab
+            active={loginMethod === 'MOBILE'}
+            label="Mobile"
+            onSelect={() => {
+              setLoginMethod('MOBILE');
+              setLoginError('');
+            }}
+          />
+          <View style={styles.authMethodDivider} />
+          <AuthMethodTab
+            active={loginMethod === 'EMAIL'}
+            label="Email"
+            onSelect={() => {
+              setLoginMethod('EMAIL');
+              setLoginError('');
+            }}
+          />
+        </View>
+
+        {loginMethod === 'MOBILE' ? (
+          <>
+            <AuthField
+              label="Mobile number"
+              value={phoneNumber}
+              onChangeText={value => {
+                setPhoneNumber(value);
+                setLoginError('');
+              }}
+              placeholder="0754 000 111"
+              keyboardType="phone-pad"
+            />
+            {isTanzanianMobile(phoneNumber) && (
+              <Text style={styles.authFieldHint}>
+                Recognised as {formatMsisdn(phoneNumber)}
+              </Text>
+            )}
+          </>
+        ) : (
+          <AuthField
+            label="Email address"
+            value={email}
+            onChangeText={value => {
+              setEmail(value);
+              setLoginError('');
+            }}
+            placeholder="name@example.com"
+            keyboardType="email-address"
+            autoCapitalize="none"
+          />
+        )}
         <AuthField
           label="Password"
           value={password}
-          onChangeText={setPassword}
+          onChangeText={value => {
+            setPassword(value);
+            setLoginError('');
+          }}
           placeholder="Enter your password"
           secureTextEntry
         />
+        {loginError !== '' && (
+          <Text accessibilityRole="alert" style={styles.errorMessage}>
+            {loginError}
+          </Text>
+        )}
         <AuthPrimaryButton
           title="Log in"
           onPress={() => {
+            // The identifier is checked before the network would ever be touched, so a typo costs
+            // nothing and never locks the account. Password policy stays identical for both routes.
+            if (loginMethod === 'MOBILE' && !isTanzanianMobile(phoneNumber)) {
+              setLoginError(
+                'Enter the mobile number on your account, e.g. 0713 004 551.',
+              );
+              return;
+            }
+            if (loginMethod === 'EMAIL' && !email.includes('@')) {
+              setLoginError('Enter a valid email address.');
+              return;
+            }
+            if (password.length < 8) {
+              setLoginError('Enter your password (at least 8 characters).');
+              return;
+            }
+            setLoginError('');
+            if (loginMethod === 'MOBILE') {
+              setPhoneNumber(formatMsisdn(phoneNumber));
+            }
             setPassword('');
             setScreen('home');
           }}
         />
         <AuthLink
           title="Forgot password?"
-          onPress={() => setScreen('recover')}
+          onPress={() => {
+            setLoginError('');
+            setScreen('recover');
+          }}
         />
         <View style={styles.authSwitch}>
           <Text style={styles.authSwitchText}>New to AirLipa? </Text>
@@ -748,23 +863,69 @@ function AppContent() {
         <Text style={styles.kicker}>ACCOUNT RECOVERY</Text>
         <Text style={styles.authHeadline}>Recover your account</Text>
         <Text style={styles.authSub}>
-          Enter your email and we will send you a recovery code.
+          Pick where the recovery code should go. Same routes as sign-in.
         </Text>
-        <AuthField
-          label="Email address"
-          value={email}
-          onChangeText={setEmail}
-          placeholder="name@example.com"
-          keyboardType="email-address"
-          autoCapitalize="none"
-        />
+        <Text style={styles.authMethodCaption}>SEND CODE TO</Text>
+        <View style={styles.authMethodRow}>
+          <AuthMethodTab
+            active={recoveryMethod === 'MOBILE'}
+            label="Mobile"
+            onSelect={() => setRecoveryMethod('MOBILE')}
+          />
+          <View style={styles.authMethodDivider} />
+          <AuthMethodTab
+            active={recoveryMethod === 'EMAIL'}
+            label="Email"
+            onSelect={() => setRecoveryMethod('EMAIL')}
+          />
+        </View>
+        {recoveryMethod === 'MOBILE' ? (
+          <AuthField
+            label="Mobile number"
+            value={phoneNumber}
+            onChangeText={setPhoneNumber}
+            placeholder="0754 000 111"
+            keyboardType="phone-pad"
+          />
+        ) : (
+          <AuthField
+            label="Email address"
+            value={email}
+            onChangeText={setEmail}
+            placeholder="name@example.com"
+            keyboardType="email-address"
+            autoCapitalize="none"
+          />
+        )}
         <AuthPrimaryButton
           title="Send recovery code"
-          onPress={() => setScreen('code-sent')}
+          onPress={() => {
+            // A recovery code sent to a mistyped number hands a stranger a login-reset token, so
+            // the destination is validated before anything is dispatched.
+            if (recoveryMethod === 'MOBILE' && !isTanzanianMobile(phoneNumber)) {
+              setLoginError('Enter the mobile number on your account, e.g. 0713 004 551.');
+              return;
+            }
+            if (recoveryMethod === 'EMAIL' && !email.includes('@')) {
+              setLoginError('Enter a valid email address.');
+              return;
+            }
+            setLoginError('');
+            setScreen('code-sent');
+          }}
         />
+        {loginError !== '' && (
+          <Text accessibilityRole="alert" style={styles.errorMessage}>
+            {loginError}
+          </Text>
+        )}
         <AuthNote
           title="Need a hand?"
-          message="If the code does not arrive, check your spam folder or contact support."
+          message={
+            recoveryMethod === 'MOBILE'
+              ? 'Codes arrive within a minute. If nothing comes, check the number or use your email instead.'
+              : 'If the code does not arrive, check your spam folder or use your mobile number instead.'
+          }
         />
       </AuthShell>
     );
@@ -774,13 +935,19 @@ function AppContent() {
         <Text style={styles.kicker}>ACCOUNT RECOVERY</Text>
         <Text style={styles.authHeadline}>Code sent</Text>
         <Text style={styles.authSub}>
-          A recovery code was sent to {email}. It is valid for 10 minutes.
+          A recovery code was sent to{' '}
+          {recoveryMethod === 'MOBILE' ? formatMsisdn(phoneNumber) : email}. It is valid for 10
+          minutes.
         </Text>
         <View style={styles.reviewCard}>
           <Text style={styles.reviewStatus}>SENT</Text>
-          <Text style={styles.reviewName}>{email}</Text>
+          <Text style={styles.reviewName}>
+            {recoveryMethod === 'MOBILE' ? formatMsisdn(phoneNumber) : email}
+          </Text>
           <Text style={styles.reviewDetail}>
-            Check your inbox — and your spam folder if it is not there.
+            {recoveryMethod === 'MOBILE'
+              ? 'The code expires after 10 minutes. Request a new one if nothing arrives.'
+              : 'Check your inbox — and your spam folder if it is not there.'}
           </Text>
         </View>
         <AuthPrimaryButton
@@ -2477,6 +2644,35 @@ function AuthShell({
         {children}
       </ScrollView>
     </View>
+  );
+}
+
+/**
+ * Editorial method selector: two uppercase labels over a hairline rule, the active one carrying a
+ * clay bar. Deliberately not an OS segmented control or a pill toggle — it reads like a form field
+ * caption and stays legible against the paper panel.
+ */
+function AuthMethodTab({
+  active,
+  label,
+  onSelect,
+}: {
+  active: boolean;
+  label: string;
+  onSelect: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityLabel={`Sign in with ${label.toLowerCase()}`}
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      onPress={onSelect}
+      style={styles.authMethodTab}>
+      <Text style={[styles.authMethodLabel, active && styles.authMethodLabelActive]}>
+        {label.toUpperCase()}
+      </Text>
+      <View style={[styles.authMethodBar, active && styles.authMethodBarActive]} />
+    </Pressable>
   );
 }
 
@@ -4968,6 +5164,52 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
     paddingTop: 12,
     paddingBottom: 32,
+  },
+  authMethodCaption: {
+    color: colors.muted,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.6,
+    marginTop: 18,
+  },
+  authMethodRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    borderBottomWidth: 1,
+    borderBottomColor: colors.inkHairline,
+    marginTop: 6,
+  },
+  authMethodTab: {
+    paddingRight: 22,
+    paddingBottom: 8,
+  },
+  authMethodDivider: {
+    width: 1,
+    backgroundColor: colors.inkHairline,
+    marginRight: 22,
+  },
+  authMethodLabel: {
+    color: colors.muted,
+    fontSize: 13,
+    fontWeight: '700',
+    letterSpacing: 1.2,
+  },
+  authMethodLabelActive: {
+    color: colors.ink,
+  },
+  authMethodBar: {
+    height: 2,
+    marginTop: 8,
+    backgroundColor: 'transparent',
+  },
+  authMethodBarActive: {
+    backgroundColor: colors.clay,
+  },
+  authFieldHint: {
+    color: colors.muted,
+    fontSize: 11,
+    marginTop: -8,
+    marginBottom: 4,
   },
   authField: {
     marginBottom: 16,
