@@ -194,6 +194,13 @@ test('adds money from a tapped provider and shows a top-up receipt', async () =>
   // A top-up must have no fee and must not claim to move protected money.
   expect(containsText(renderer, 'TZS 0')).toBe(true);
   await pressButton(renderer, 'Continue');
+  // Step 3 is an OTP, so an empty code must not be able to commit the top-up.
+  await pressButton(renderer, 'Add TZS 50,000');
+  expect(containsText(renderer, 'Enter the 6-digit code to continue')).toBe(true);
+  expect(containsText(renderer, 'Money added')).toBe(false);
+  for (let index = 1; index <= 6; index += 1) {
+    await setField(renderer, `Top-up OTP digit ${index}`, '1');
+  }
   await pressButton(renderer, 'Add TZS 50,000');
   expect(showsText(renderer, 'Money added')).toBe(true);
   await pressButton(renderer, 'Back to home');
@@ -289,10 +296,37 @@ test('the review step is a summary and a button, with nothing between them', asy
   expect(containsText(renderer, 'Amount to add')).toBe(true);
   expect(containsText(renderer, 'Coming from')).toBe(true);
   expect(containsText(renderer, 'Wallet after this')).toBe(true);
-  // The PIN step keeps the word where it belongs: as the heading of the step that asks for it.
   await pressButton(renderer, 'Continue');
-  expect(showsText(renderer, 'Authorize top-up')).toBe(true);
-  expect(containsText(renderer, '3 / 3 · AUTHORIZE')).toBe(true);
+  expect(showsText(renderer, 'Verify OTP')).toBe(true);
+  expect(containsText(renderer, '3 / 3 · VERIFY OTP')).toBe(true);
+});
+
+test('the last top-up step verifies an OTP instead of asking for the app PIN', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Add money');
+  await pressButton(renderer, 'M-PESA');
+  await setField(renderer, 'M-PESA number', '0754 000 111');
+  await pressButton(renderer, 'Continue');
+  await pressButton(renderer, 'Continue');
+  // Six single-character boxes, the same shape account verification uses.
+  for (let index = 1; index <= 6; index += 1) {
+    expect(hasInput(renderer, `Top-up OTP digit ${index}`)).toBe(true);
+  }
+  // The app PIN is not what authorises a top-up, and the "nothing is added until..." line is gone.
+  expect(hasInput(renderer, 'AirLipa PIN')).toBe(false);
+  expect(containsText(renderer, 'Nothing is added until')).toBe(false);
+  expect(containsText(renderer, 'Enter your PIN')).toBe(false);
+  expect(hasButton(renderer, 'Authorize top-up')).toBe(false);
+  // The code is addressed to the wallet number that was entered, formatted.
+  expect(containsText(renderer, 'M-PESA sent to +255 754 000 111')).toBe(true);
+  // Non-digits and over-long input are refused per box.
+  await setField(renderer, 'Top-up OTP digit 1', '12a3');
+  expect(inputValue(renderer, 'Top-up OTP digit 1')).toBe('3');
+  // Resend clears the boxes and says where the new code went.
+  await pressButton(renderer, 'Resend OTP');
+  expect(containsText(renderer, 'New code sent to +255 754 000 111')).toBe(true);
+  expect(inputValue(renderer, 'Top-up OTP digit 1')).toBe('');
 });
 
 test('the provider tiles carry the operator marks, one distinct asset each', async () => {

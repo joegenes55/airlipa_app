@@ -269,6 +269,13 @@ function AppContent() {
     Partial<Record<DepositProviderKey, string>>
   >({});
   const [depositError, setDepositError] = useState('');
+  /**
+   * Step 3 verifies a one-time code, not the AirLipa PIN. A top-up is authorised on the wallet itself,
+   * so the proof the provider gives the user is an OTP on the number they just entered - asking for
+   * the app PIN here would prove the wrong thing.
+   */
+  const [depositOtp, setDepositOtp] = useState(['', '', '', '', '', '']);
+  const [depositOtpMessage, setDepositOtpMessage] = useState('');
   const [billProvider, setBillProvider] = useState('TANESCO - Electricity (LUKU)');
   const [billReference, setBillReference] = useState('0420 6812');
   const [billAmount, setBillAmount] = useState('20000');
@@ -1344,38 +1351,82 @@ function AppContent() {
       'ADD MONEY',
       <>
         <View style={styles.lockBadge}>
-          <Text style={styles.badgeGlyph}>▣</Text>
+          {/* This badge was still printing the raw character "▣" instead of an icon - the only place
+              left in the deposit flow. The step is a code arriving on a phone, so the shield fits. */}
+          <Icon name="shield" size={21} tone={colors.blue} />
         </View>
-        <Text style={styles.pageTitle}>Authorize top-up</Text>
+        <Text style={styles.pageTitle}>Verify OTP</Text>
+        {/* Names where the code is going, so the user knows which phone to look at. */}
         <Text style={styles.mutedText}>
-          Enter your PIN to approve this. Nothing is added until the provider confirms it.
+          Enter the 6-digit code {depositProvider?.name ?? 'it'} sent to{' '}
+          {depositNumber.trim() === '' ? 'your phone' : formatMsisdn(depositNumber)}.
         </Text>
-        <Field
-          label="AirLipa PIN"
-          value={password}
-          onChangeText={setPassword}
-          placeholder="Enter your PIN"
-          keyboardType="number-pad"
-          secureTextEntry
-        />
+        <View style={styles.codeRow}>
+          {depositOtp.map((digit, index) => (
+            <TextInput
+              accessibilityLabel={`Top-up OTP digit ${index + 1}`}
+              key={index}
+              keyboardType="number-pad"
+              maxLength={1}
+              onChangeText={value => {
+                const next = value.replace(/[^0-9]/g, '').slice(-1);
+                setDepositOtp(current =>
+                  current.map((item, itemIndex) => (itemIndex === index ? next : item)),
+                );
+                setDepositOtpMessage('');
+              }}
+              style={styles.authCodeInput}
+              value={digit}
+            />
+          ))}
+        </View>
+        {depositOtpMessage !== '' && (
+          <Text
+            accessibilityRole="alert"
+            style={
+              depositOtpMessage.startsWith('New code')
+                ? styles.successMessage
+                : styles.errorMessage
+            }>
+            {depositOtpMessage}
+          </Text>
+        )}
         <PrimaryButton
           title={`Add TZS ${amountText(depositAmount)}`}
-          onPress={() =>
+          onPress={() => {
+            if (!depositOtp.every(Boolean)) {
+              setDepositOtpMessage('Enter the 6-digit code to continue.');
+              return;
+            }
+            setDepositOtpMessage('');
             addTransaction(
               'Wallet top-up',
               depositProvider?.name ?? 'Mobile wallet',
               depositAmount,
               'deposit',
               'deposit-receipt',
-            )
-          }
+            );
+          }}
         />
+        <Pressable
+          accessibilityLabel="Resend OTP"
+          onPress={() => {
+            setDepositOtp(['', '', '', '', '', '']);
+            setDepositOtpMessage(
+              `New code sent to ${
+                depositNumber.trim() === '' ? 'your phone' : formatMsisdn(depositNumber)
+              }.`,
+            );
+          }}
+          style={({ pressed }) => [styles.linkButton, pressed && styles.pressed]}>
+          <Text style={styles.linkText}>Resend code</Text>
+        </Pressable>
         <Text style={styles.depositFootnote}>
           In this prototype no provider is charged and no money moves — the balance change is local
           demo state.
         </Text>
       </>,
-      { subtitle: '3 / 3 · AUTHORIZE', onBack: goBack },
+      { subtitle: '3 / 3 · VERIFY OTP', onBack: goBack },
     );
   } else if (screen === 'deposit-receipt') {
     content = transactionReceiptPage(
