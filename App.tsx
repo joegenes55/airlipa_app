@@ -976,17 +976,6 @@ function AppContent() {
     const hour = new Date().getHours();
     const greeting =
       hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
-    const outflow = transactions
-      .filter(item => item.kind === 'sent' || item.kind === 'bill' || item.kind === 'withdrawal')
-      .reduce((total, item) => total + item.amount, 0);
-    const inflow = transactions
-      .filter(item => item.kind === 'received' || item.kind === 'deposit')
-      .reduce((total, item) => total + item.amount, 0);
-    const byKind = [
-      ['Sent', transactions.filter(i => i.kind === 'sent').reduce((t, i) => t + i.amount, 0), colors.blue],
-      ['Bills', transactions.filter(i => i.kind === 'bill').reduce((t, i) => t + i.amount, 0), colors.clay],
-      ['Withdrawn', transactions.filter(i => i.kind === 'withdrawal').reduce((t, i) => t + i.amount, 0), colors.green],
-    ] as Array<[string, number, string]>;
     const protectedPayments = engine.list().filter(
       item => !['SETTLED', 'CANCELLED', 'EXPIRED'].includes(item.state),
     );
@@ -1047,61 +1036,7 @@ function AppContent() {
           </View>
         </View>
 
-        <View style={styles.homeCardRow}>
-          <View style={[styles.homePanel, styles.homePanelWide]}>
-            <Text style={styles.homePanelTitle}>Spending</Text>
-            <Text style={styles.homePanelSub}>Across your recent activity</Text>
-            <Text style={styles.spendTotal}>TZS {outflow.toLocaleString('en-US')}</Text>
-            <View style={styles.spendBars}>
-              {byKind.map(([label, amount, tint]) => (
-                <View key={label} style={styles.spendBarRow}>
-                  <View
-                    style={[
-                      styles.spendBar,
-                      {
-                        backgroundColor: tint,
-                        width: 12 + Math.min(96, Math.round((amount / Math.max(1, outflow)) * 96)),
-                      },
-                    ]}
-                  />
-                  <Text style={styles.spendBarLabel}>
-                    {label} · {amount.toLocaleString('en-US')}
-                  </Text>
-                </View>
-              ))}
-            </View>
-            <Text style={styles.spendInNote}>TZS {inflow.toLocaleString('en-US')} came in</Text>
-          </View>
-
-          <View style={[styles.homePanel, styles.homePanelNarrow]}>
-            <Text style={styles.homePanelTitle}>Pay regularly</Text>
-            <Text style={styles.homePanelSub}>Saved providers</Text>
-            <View style={styles.payTileRow}>
-              {[
-                ['T', 'TANESCO'],
-                ['W', 'DAWASA'],
-                ['A', 'Airtime'],
-                ['TV', 'Television'],
-              ].map(([mark, name]) => (
-                <Pressable
-                  key={name}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Pay ${name} bill`}
-                  onPress={() => setScreen('bills')}
-                  style={styles.payTile}>
-                  <Text style={styles.payTileGlyph}>{mark}</Text>
-                </Pressable>
-              ))}
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="All bill payments"
-              onPress={() => setScreen('bills')}
-              style={styles.payMore}>
-              <Text style={styles.payMoreText}>ALL BILLS →</Text>
-            </Pressable>
-          </View>
-        </View>
+        <SpendingChart transactions={transactions} />
 
         <View style={styles.quickRow}>
           {[
@@ -1154,16 +1089,13 @@ function AppContent() {
           action="See all"
           onAction={() => setScreen('transactions')}
         />
-        {transactions.slice(0, 3).map(item => (
-          <TransactionRow
-            key={item.id}
-            transaction={item}
-            onPress={() => {
-              setSelectedTransaction(item);
-              setScreen('transaction-detail');
-            }}
-          />
-        ))}
+        <ActivityCard
+          items={transactions.slice(0, 4)}
+          onSelect={item => {
+            setSelectedTransaction(item);
+            setScreen('transaction-detail');
+          }}
+        />
       </>,
       {
         subtitle: 'YOUR WALLET',
@@ -1615,16 +1547,13 @@ function AppContent() {
             message="Try another filter to see more activity."
           />
         ) : (
-          filtered.map(item => (
-            <TransactionRow
-              key={item.id}
-              transaction={item}
-              onPress={() => {
-                setSelectedTransaction(item);
-                setScreen('transaction-detail');
-              }}
-            />
-          ))
+          <ActivityCard
+            items={filtered}
+            onSelect={item => {
+              setSelectedTransaction(item);
+              setScreen('transaction-detail');
+            }}
+          />
         )}
       </>,
       { onBack: goBack },
@@ -1636,12 +1565,12 @@ function AppContent() {
         <View style={styles.receiptAmount}>
           <Text style={styles.mutedText}>{selectedTransaction.title}</Text>
           <Text style={styles.amountLarge}>
-            {selectedTransaction.kind === 'received' ||
-            selectedTransaction.kind === 'deposit'
-              ? '+'
-              : '-'}{' '}
-            TZS{' '}
-            {selectedTransaction.amount.toLocaleString('en-US')}
+            {`${
+              selectedTransaction.kind === 'received' ||
+              selectedTransaction.kind === 'deposit'
+                ? '+'
+                : '−'
+            }TZS ${selectedTransaction.amount.toLocaleString('en-US')}`}
           </Text>
           <StatusBadge status={selectedTransaction.status} />
         </View>
@@ -3131,14 +3060,188 @@ function FeatureRow({
   );
 }
 
+const CHART_PLOT_HEIGHT = 96;
+
+/**
+ * The day an entry belongs to. Fresh entries carry the label 'Just now', which is right next to a
+ * timestamp and wrong on an axis: it would stand as its own period beside 'Today'.
+ */
+function dayLabel(date: string) {
+  const head = date.split(',')[0].trim();
+  return /^just now$/i.test(head) ? 'Today' : head;
+}
+
+/** Compact axis label: 75,000 -> 75k. Full figures stay in the legend and the rows. */
+function shortAmount(value: number) {
+  if (value >= 1_000_000) {
+    return `${(value / 1_000_000).toFixed(value % 1_000_000 === 0 ? 0 : 1)}M`;
+  }
+  return value >= 1000 ? `${Math.round(value / 1000)}k` : String(value);
+}
+
+/**
+ * Outgoing money per day, plotted from the transaction list.
+ *
+ * React Native core has no chart primitive and react-native-svg is a native module this pilot does
+ * not carry, so the columns are Views sized from the data. That is deliberate: a chart that invents
+ * periods the ledger has never seen would be worse than no chart, so only days that actually have
+ * spending get a column.
+ */
+function SpendingChart({ transactions }: { transactions: Transaction[] }) {
+  const outgoing = transactions.filter(item =>
+    ['sent', 'bill', 'withdrawal'].includes(item.kind),
+  );
+  const totalOut = outgoing.reduce((sum, item) => sum + item.amount, 0);
+  const totalIn = transactions
+    .filter(item => item.kind === 'received' || item.kind === 'deposit')
+    .reduce((sum, item) => sum + item.amount, 0);
+
+  const buckets: Array<[string, number]> = [];
+  outgoing.forEach(item => {
+    const day = dayLabel(item.date);
+    const at = buckets.findIndex(([label]) => label === day);
+    if (at === -1) {
+      buckets.push([day, item.amount]);
+    } else {
+      buckets[at] = [day, buckets[at][1] + item.amount];
+    }
+  });
+  // The list is newest-first; a chart reads left to right, oldest to newest.
+  const series = buckets.slice(0, 5).reverse();
+  const peak = Math.max(1, ...series.map(([, value]) => value));
+
+  const categories: Array<[string, string]> = [
+    ['Sent', 'sent'],
+    ['Bills', 'bill'],
+    ['Withdrawn', 'withdrawal'],
+  ];
+  const tints: Record<string, string> = {
+    Sent: colors.blue,
+    Bills: colors.clay,
+    Withdrawn: colors.amber,
+  };
+  const legend = categories
+    .map(([label, kind]) => [
+      label,
+      outgoing
+        .filter(item => item.kind === kind)
+        .reduce((sum, item) => sum + item.amount, 0),
+      tints[label],
+    ] as [string, number, string])
+    .filter(([, value]) => value > 0);
+
+  return (
+    <View style={styles.chartCard}>
+      <View style={styles.chartHead}>
+        <View style={styles.chartHeadText}>
+          <Text style={styles.chartKicker}>SPENDING</Text>
+          <Text style={styles.chartTotal}>TZS {totalOut.toLocaleString('en-US')}</Text>
+          <Text style={styles.chartSub}>
+            {outgoing.length} payment{outgoing.length === 1 ? '' : 's'} out ·{' '}
+            {transactions.length} recorded
+          </Text>
+        </View>
+        <View style={styles.chartInPill}>
+          <Text style={styles.chartInGlyph}>↓</Text>
+          <Text style={styles.chartInText}>TZS {shortAmount(totalIn)} in</Text>
+        </View>
+      </View>
+
+      {totalOut === 0 ? (
+        <Text style={styles.chartEmpty}>
+          Nothing has left the wallet yet. The chart fills in as you pay.
+        </Text>
+      ) : (
+        <>
+          <View style={[styles.chartPlot, { height: CHART_PLOT_HEIGHT }]}>
+            <View style={styles.chartGridTop} />
+            <View style={styles.chartGridMid} />
+            {series.map(([day, value]) => (
+              <View
+                key={day}
+                style={styles.chartColumn}
+                accessibilityLabel={`Spending on ${day}: TZS ${value.toLocaleString(
+                  'en-US',
+                )}`}>
+                <Text style={styles.chartColumnValue}>{shortAmount(value)}</Text>
+                <View
+                  style={[
+                    styles.chartBar,
+                    {
+                      height: Math.max(
+                        10,
+                        Math.round((value / peak) * (CHART_PLOT_HEIGHT - 44)),
+                      ),
+                    },
+                  ]}
+                />
+                <Text style={styles.chartColumnLabel}>{day}</Text>
+              </View>
+            ))}
+          </View>
+          <View style={styles.chartLegend}>
+            {legend.map(([label, value, tint]) => (
+              <View key={label} style={styles.legendItem}>
+                <View style={[styles.legendDot, { backgroundColor: tint }]} />
+                <Text style={styles.legendLabel}>
+                  {label} {Math.round((value / totalOut) * 100)}%
+                </Text>
+              </View>
+            ))}
+          </View>
+        </>
+      )}
+    </View>
+  );
+}
+
+/** Grouped by the day the entry carries, so the list reads as a timeline. */
+function ActivityCard({
+  items,
+  onSelect,
+}: {
+  items: Transaction[];
+  onSelect: (item: Transaction) => void;
+}) {
+  const groups: Array<[string, Transaction[]]> = [];
+  items.forEach(item => {
+    const day = dayLabel(item.date);
+    const at = groups.findIndex(([label]) => label === day);
+    if (at === -1) {
+      groups.push([day, [item]]);
+    } else {
+      groups[at][1].push(item);
+    }
+  });
+  return (
+    <View style={styles.activityCard}>
+      {groups.map(([day, rows]) => (
+        <View key={day} style={styles.activityGroup}>
+          <Text style={styles.activityDay}>{day.toUpperCase()}</Text>
+          {rows.map((row, index) => (
+            <TransactionRow
+              key={row.id}
+              transaction={row}
+              divided={index > 0}
+              onPress={() => onSelect(row)}
+            />
+          ))}
+        </View>
+      ))}
+    </View>
+  );
+}
+
 function TransactionRow({
   transaction,
   onPress,
+  divided = false,
 }: {
   transaction: Transaction;
   onPress: () => void;
+  divided?: boolean;
 }) {
-  const received = transaction.kind === 'received' || transaction.kind === 'deposit';
+  const inflow = transaction.kind === 'received' || transaction.kind === 'deposit';
   const glyph =
     transaction.kind === 'bill'
       ? '▣'
@@ -3146,26 +3249,53 @@ function TransactionRow({
         ? '↑'
         : transaction.kind === 'deposit'
           ? '↓'
-          : received
+          : inflow
             ? '↙'
             : '↗';
+  const tone = inflow
+    ? { wrap: styles.txIconIn, mark: styles.txGlyphIn }
+    : transaction.kind === 'bill'
+      ? { wrap: styles.txIconBill, mark: styles.txGlyphBill }
+      : transaction.kind === 'withdrawal'
+        ? { wrap: styles.txIconWait, mark: styles.txGlyphWait }
+        : { wrap: styles.txIconOut, mark: styles.txGlyphOut };
+  const clock = transaction.date.includes(',')
+    ? transaction.date.split(',')[1].trim()
+    : transaction.date;
+  const settled = /completed/i.test(transaction.status);
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={transaction.title}
       onPress={onPress}
-      style={({ pressed }) => [styles.transactionRow, pressed && styles.pressed]}>
-      <View style={styles.transactionIcon}>
-        <Text style={styles.featureGlyph}>{glyph}</Text>
+      style={({ pressed }) => [
+        styles.txRow,
+        divided && styles.txRowDivided,
+        pressed && styles.pressed,
+      ]}>
+      <View style={[styles.txIcon, tone.wrap]}>
+        <Text style={[styles.txGlyph, tone.mark]}>{glyph}</Text>
       </View>
-      <View style={styles.transactionCopy}>
-        <Text style={styles.rowTitle}>{transaction.title}</Text>
-        <Text style={styles.rowDetail}>{transaction.date}</Text>
-      </View>
-      <View style={styles.transactionAmount}>
-        <Text style={[styles.transactionValue, received && styles.receivedValue]}>
-          {received ? '+' : '-'}TZS {transaction.amount.toLocaleString('en-US')}
+      <View style={styles.txBody}>
+        <Text style={styles.txTitle} numberOfLines={1}>
+          {transaction.title}
         </Text>
-        <Text style={styles.rowDetail}>{transaction.status}</Text>
+        <View style={styles.txMetaRow}>
+          <Text style={styles.txDetail} numberOfLines={1}>
+            {transaction.detail}
+          </Text>
+          {!settled && (
+            <View style={styles.txPending}>
+              <Text style={styles.txPendingText}>{transaction.status.toUpperCase()}</Text>
+            </View>
+          )}
+        </View>
+      </View>
+      <View style={styles.txRight}>
+        <Text style={[styles.txAmount, inflow && styles.txAmountIn]}>
+          {inflow ? '+' : '−'}TZS {transaction.amount.toLocaleString('en-US')}
+        </Text>
+        <Text style={styles.txClock}>{clock}</Text>
       </View>
     </Pressable>
   );
@@ -4750,39 +4880,12 @@ const styles = StyleSheet.create({
     fontSize: 24,
     paddingHorizontal: 7,
   },
-  transactionRow: {
-    minHeight: 66,
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.surface,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-    paddingVertical: 9,
-  },
-  transactionIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: colors.blueSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 10,
-  },
-  transactionCopy: {
-    flex: 1,
-  },
-  transactionAmount: {
-    alignItems: 'flex-end',
-    marginLeft: 6,
-  },
-  transactionValue: {
-    color: colors.navy,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  receivedValue: {
-    color: colors.green,
-  },
+
+
+
+
+
+
   summaryCard: {
     backgroundColor: colors.surface,
     borderWidth: 1,
@@ -5562,92 +5665,23 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 0.8,
   },
-  homeCardRow: {
-    flexDirection: 'row',
-    gap: 12,
-    marginTop: 14,
-  },
-  homePanel: {
-    backgroundColor: colors.surface,
-    borderRadius: 20,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  homePanelWide: {
-    flex: 1.25,
-  },
-  homePanelNarrow: {
-    flex: 1,
-  },
-  homePanelTitle: {
-    color: colors.navy,
-    fontSize: 15,
-    fontWeight: '800',
-  },
-  homePanelSub: {
-    color: colors.muted,
-    fontSize: 11,
-    marginTop: 2,
-  },
-  spendTotal: {
-    color: colors.ink,
-    fontSize: 22,
-    fontWeight: '800',
-    letterSpacing: -0.4,
-    marginTop: 12,
-  },
-  spendBars: {
-    marginTop: 12,
-  },
-  spendBarRow: {
-    marginBottom: 8,
-  },
-  spendBar: {
-    height: 6,
-    borderRadius: 3,
-  },
-  spendBarLabel: {
-    color: colors.muted,
-    fontSize: 10,
-    marginTop: 4,
-  },
-  spendInNote: {
-    color: colors.green,
-    fontSize: 11,
-    fontWeight: '700',
-    marginTop: 6,
-  },
-  payTileRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-    marginTop: 14,
-  },
-  payTile: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: colors.cream,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: colors.creamDeep,
-  },
-  payTileGlyph: {
-    color: colors.navy,
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  payMore: {
-    marginTop: 12,
-  },
-  payMoreText: {
-    color: colors.blue,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1.2,
-  },
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   quickRow: {
     flexDirection: 'row',
     gap: 12,
@@ -5752,6 +5786,254 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     marginTop: 12,
     textAlign: 'center',
+  },
+  // --- Spending chart ---
+  chartCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 22,
+    padding: 18,
+    marginTop: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  chartHead: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  chartHeadText: {
+    flex: 1,
+  },
+  chartKicker: {
+    color: colors.muted,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.6,
+  },
+  chartTotal: {
+    color: colors.ink,
+    fontSize: 26,
+    fontWeight: '800',
+    letterSpacing: -0.6,
+    marginTop: 4,
+  },
+  chartSub: {
+    color: colors.muted,
+    fontSize: 11,
+    marginTop: 3,
+  },
+  chartInPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.greenSoft,
+    borderRadius: 999,
+    paddingVertical: 6,
+    paddingHorizontal: 11,
+    marginTop: 4,
+  },
+  chartInGlyph: {
+    color: colors.green,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  chartInText: {
+    color: colors.green,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  chartPlot: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    marginTop: 20,
+    gap: 10,
+  },
+  /* Two hairlines give the columns a scale to be read against. */
+  chartGridTop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 1,
+    backgroundColor: colors.border,
+  },
+  chartGridMid: {
+    position: 'absolute',
+    top: '50%',
+    left: 0,
+    right: 0,
+    height: 1,
+    backgroundColor: colors.border,
+  },
+  chartColumn: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+  },
+  chartBar: {
+    width: 30,
+    borderRadius: 9,
+    borderBottomLeftRadius: 3,
+    borderBottomRightRadius: 3,
+    backgroundColor: colors.blue,
+  },
+  chartColumnValue: {
+    color: colors.navy,
+    fontSize: 11,
+    fontWeight: '800',
+    marginBottom: 6,
+  },
+  chartColumnLabel: {
+    color: colors.muted,
+    fontSize: 10,
+    fontWeight: '600',
+    marginTop: 8,
+  },
+  chartLegend: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 14,
+    marginTop: 16,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  legendDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  legendLabel: {
+    color: colors.navy,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  chartEmpty: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 16,
+  },
+  // --- Recent activity card ---
+  activityCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 22,
+    marginTop: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: 16,
+    paddingVertical: 6,
+    overflow: 'hidden',
+  },
+  activityGroup: {
+    paddingVertical: 8,
+  },
+  activityDay: {
+    color: colors.muted,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.4,
+    marginBottom: 4,
+  },
+  txRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 13,
+  },
+  txRowDivided: {
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  txIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  txIconIn: {
+    backgroundColor: colors.greenSoft,
+  },
+  txIconOut: {
+    backgroundColor: colors.blueSoft,
+  },
+  txIconBill: {
+    backgroundColor: colors.claySoft,
+  },
+  txIconWait: {
+    backgroundColor: colors.amberSoft,
+  },
+  txGlyph: {
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  txGlyphIn: {
+    color: colors.green,
+  },
+  txGlyphOut: {
+    color: colors.blue,
+  },
+  txGlyphBill: {
+    color: colors.clay,
+  },
+  txGlyphWait: {
+    color: colors.amber,
+  },
+  txBody: {
+    flex: 1,
+  },
+  txTitle: {
+    color: colors.navy,
+    fontSize: 14,
+    fontWeight: '700',
+    letterSpacing: -0.1,
+  },
+  txMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 3,
+  },
+  txDetail: {
+    color: colors.muted,
+    fontSize: 11,
+    flexShrink: 1,
+  },
+  txPending: {
+    backgroundColor: colors.amberSoft,
+    borderRadius: 999,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+  },
+  txPendingText: {
+    color: colors.amber,
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  txRight: {
+    alignItems: 'flex-end',
+  },
+  txAmount: {
+    color: colors.ink,
+    fontSize: 14,
+    fontWeight: '800',
+    letterSpacing: -0.2,
+  },
+  txAmountIn: {
+    color: colors.green,
+  },
+  txClock: {
+    color: colors.muted,
+    fontSize: 10,
+    marginTop: 3,
   },
   // --- Protected Payment (engine-driven) ---
   ppEmptyPitch: {
