@@ -25,14 +25,26 @@ cache:
 npm start -- --reset-cache
 ```
 
-JavaScript dependencies added for protected payments:
+Dependencies added by this app's features:
 
 | Package | Why | Native module? |
 | --- | --- | --- |
 | `qrcode-generator` | Encodes the agreement share link as a QR matrix | No — zero-dependency pure JS (MIT) |
+| `lucide-react-native` | Interface icons (ISC) | Indirectly, through the next row |
+| `react-native-svg` | Renders those icons | **Yes** — autolinked, needs a rebuild |
 
-QR codes are rendered from a `data:image/png;base64,` URI built by `src/protectedPayment/qr.ts`,
-so no `react-native-svg`, no CocoaPods and no Swift Package Manager change is needed.
+QR codes are still rendered from a `data:image/png;base64,` URI built by
+`src/protectedPayment/qr.ts`; that path deliberately avoids SVG and was not changed when the icons
+moved to Lucide.
+
+Because `react-native-svg` is autolinked native code, this branch needs a **rebuild**, not a Metro
+reload:
+
+```sh
+npm install
+cd ios && pod install && cd ..   # iOS only
+npm run android                  # or npm run ios
+```
 
 ## Verify your work
 

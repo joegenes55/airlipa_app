@@ -13,10 +13,12 @@
   },
   "dependencies": {
     "@react-native/new-app-screen": "0.89.0",
+    "lucide-react-native": "^1.96.0",
     "qrcode-generator": "^2.0.4",
     "react": "19.3.0",
     "react-native": "0.89.0",
-    "react-native-safe-area-context": "^5.5.2"
+    "react-native-safe-area-context": "^5.5.2",
+    "react-native-svg": "^15.16.2"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
