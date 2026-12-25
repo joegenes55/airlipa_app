@@ -1,4 +1,4 @@
-import React, { ReactNode, useEffect, useState } from 'react';
+import React, { ReactNode, useEffect, useMemo, useState } from 'react';
 import {
   Image,
   Pressable,
@@ -13,6 +13,26 @@ import {
   SafeAreaProvider,
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
+import {
+  ProtectedPaymentEngine,
+  createPilotDraft,
+  envelope,
+  buyerActor,
+  sellerActor,
+  financeOpsActor,
+  webhookActor,
+  schedulerActor,
+  stageFor,
+  customerStatusLine,
+  BUYER,
+  CHART_OF_ACCOUNTS,
+} from './src/protectedPayment';
+import type {
+  AggregateState,
+  Dimensions,
+  JournalHeader,
+  ProtectedPayment,
+} from './src/protectedPayment/types';
 
 type Screen =
   | 'splash'
@@ -45,8 +65,11 @@ type Screen =
   | 'more'
   | 'escrow'
   | 'escrow-create'
+  | 'escrow-terms'
   | 'escrow-review'
   | 'escrow-active'
+  | 'escrow-dispute'
+  | 'escrow-ledger'
   | 'security'
   | 'security-pin'
   | 'trusted-devices'
@@ -193,13 +216,35 @@ function AppContent() {
   const [biometricsEnabled, setBiometricsEnabled] = useState(true);
   const [newPin, setNewPin] = useState('');
   const [selectedLanguage, setSelectedLanguage] = useState('English');
-  const [escrowName, setEscrowName] = useState('Laptop purchase');
+  const [escrowName, setEscrowName] = useState('Refurbished laptop, 16GB / 512GB');
   const [escrowCounterparty, setEscrowCounterparty] = useState('Amina Juma');
   const [escrowAmount, setEscrowAmount] = useState('620000');
   const [escrowTerms, setEscrowTerms] = useState(
     'Release payment after the item has been received and inspected.',
   );
-  const [escrowStatus, setEscrowStatus] = useState('Awaiting delivery');
+  const [disputeReason, setDisputeReason] = useState('NOT_AS_DESCRIBED');
+  const [disputeDetail, setDisputeDetail] = useState('');
+  const [engineMessage, setEngineMessage] = useState('');
+  const [activePpId, setActivePpId] = useState<string | null>(null);
+  /**
+   * The engine owns all protected-payment truth. React only re-renders when the
+   * aggregate version changes, so no screen can cache a stale balance (§6.6.3).
+   */
+  const [, setPpTick] = useState(0);
+  const engine = useMemo(() => new ProtectedPaymentEngine(), []);
+  const bump = () => setPpTick(tick => tick + 1);
+  const activePp = activePpId === null ? undefined : engine.get(activePpId);
+
+  /** Every action funnels through the command pipeline and surfaces the rejection. */
+  const runPp = (label: string, outcome: { ok: boolean; rejection?: { message?: string } }) => {
+    if (!outcome.ok) {
+      setEngineMessage(outcome.rejection?.message ?? `${label} was rejected.`);
+    } else {
+      setEngineMessage('');
+    }
+    bump();
+    return outcome.ok;
+  };
 
   useEffect(() => {
     if (screen !== 'splash') {
@@ -239,8 +284,11 @@ function AppContent() {
       more: 'home',
       escrow: 'more',
       'escrow-create': 'escrow',
-      'escrow-review': 'escrow-create',
+      'escrow-terms': 'escrow-create',
+      'escrow-review': 'escrow-terms',
       'escrow-active': 'escrow',
+      'escrow-dispute': 'escrow-active',
+      'escrow-ledger': 'escrow-active',
       security: 'more',
       'security-pin': 'security',
       'trusted-devices': 'security',
@@ -748,8 +796,57 @@ function AppContent() {
           <Shortcut glyph="↗" label="Send money" onPress={() => setScreen('send-recipient')} />
           <Shortcut glyph="↓" label="Withdraw" onPress={() => setScreen('withdraw-amount')} />
           <Shortcut glyph="▣" label="Pay bills" onPress={() => setScreen('bills')} />
-          <Shortcut glyph="◇" label="Escrow" onPress={() => setScreen('escrow')} />
+          <Shortcut glyph="◇" label="Protected payments" onPress={() => setScreen('escrow')} />
         </View>
+        {(() => {
+          const payments = engine.list();
+          const focus = payments.find(
+            item => !['SETTLED', 'CANCELLED', 'EXPIRED'].includes(item.state),
+          );
+          if (focus === undefined) {
+            return (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Start a protected payment"
+                onPress={() => {
+                  setActivePpId(null);
+                  setScreen('escrow-create');
+                }}
+                style={styles.ppEmptyPitch}>
+                <Text style={styles.ppEmptyPitchTitle}>Protect your next purchase</Text>
+                <Text style={styles.ppEmptyPitchBody}>
+                  The seller gets paid only after you confirm the deal went through.
+                </Text>
+                <Text style={styles.ppEmptyPitchCta}>START A PROTECTED PAYMENT →</Text>
+              </Pressable>
+            );
+          }
+          const held = focus.allocations.unallocatedProtected;
+          return (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Open protected payment ${focus.humanReference}`}
+              onPress={() => {
+                setActivePpId(focus.escrowId);
+                setScreen('escrow-active');
+              }}
+              style={styles.ppFocusCard}>
+              <View style={styles.ppFocusTop}>
+                <Text style={styles.ppFocusKicker}>PROTECTED NOW</Text>
+                <Text style={styles.ppFocusState}>{stageFor(focus.state).label.toUpperCase()}</Text>
+              </View>
+              <Text style={styles.ppFocusAmount}>
+                TZS {held.toLocaleString('en-US')}
+              </Text>
+              <Text style={styles.ppFocusTitle} numberOfLines={1}>
+                {focus.terms.orderSnapshot.items[0]?.label ?? 'Protected payment'}
+              </Text>
+              <Text style={styles.ppFocusNote} numberOfLines={2}>
+                {customerStatusLine(focus, 'BUYER')}
+              </Text>
+            </Pressable>
+          );
+        })()}
         <SectionHeading
           title="Recent activity"
           action="See all"
@@ -1240,8 +1337,8 @@ function AppContent() {
         />
         <FeatureRow
           glyph="◇"
-          title="Escrow"
-          detail="Protected payments for purchases"
+          title="Protected payments"
+          detail="Money held by our licensed partner until you confirm"
           onPress={() => setScreen('escrow')}
         />
         <FeatureRow
@@ -1275,117 +1372,465 @@ function AppContent() {
       { onBack: goBack },
     );
   } else if (screen === 'escrow') {
+    const payments = engine.list();
+    const heldTotal = payments.reduce(
+      (total, item) => total + item.allocations.unallocatedProtected,
+      0,
+    );
+    const openCount = payments.filter(
+      item => !['SETTLED', 'CANCELLED', 'EXPIRED'].includes(item.state),
+    ).length;
     content = page(
-      'ESCROW',
+      'PROTECTED PAYMENTS',
       <>
         <Text style={styles.pageTitle}>Protected payments</Text>
         <Text style={styles.mutedText}>
-          Keep funds secure until you and the other party agree the terms are met.
+          Your money is held by our licensed partner, not the seller, until you confirm
+          the deal is done.
         </Text>
-        <PrimaryButton title="Create an escrow" onPress={() => setScreen('escrow-create')} />
-        <SectionHeading title="Your escrows" />
-        <View style={styles.listCard}>
-          <FeatureRow
-            glyph="◇"
-            title={escrowName}
-            detail={`${escrowCounterparty} · TZS ${amountText(escrowAmount)}`}
-            onPress={() => setScreen('escrow-active')}
-          />
-          <StatusBadge status={escrowStatus} />
+        <View style={styles.ppSummaryCard}>
+          <View style={styles.ppSummaryRow}>
+            <View style={styles.ppSummaryItem}>
+              <Text style={styles.ppSummaryLabel}>VALUE PROTECTED NOW</Text>
+              <Text style={styles.ppSummaryValue}>
+                {showBalance ? `TZS ${heldTotal.toLocaleString('en-US')}` : 'TZS ••••••'}
+              </Text>
+            </View>
+            <View style={styles.ppSummaryDivider} />
+            <View style={styles.ppSummaryItem}>
+              <Text style={styles.ppSummaryLabel}>OPEN AGREEMENTS</Text>
+              <Text style={styles.ppSummaryValue}>{openCount}</Text>
+            </View>
+          </View>
+          <Text style={styles.ppSummaryNote}>
+            AirLipa records your rights over the money. The licensed partner holds it.
+          </Text>
         </View>
+        <PrimaryButton
+          title="Start a protected payment"
+          onPress={() => {
+            setActivePpId(null);
+            setEngineMessage('');
+            setScreen('escrow-create');
+          }}
+        />
+        <SectionHeading title="Your agreements" />
+        {payments.length === 0 && (
+          <EmptyState
+            title="No protected payments yet"
+            message="Start one when you buy from a seller you have not dealt with before."
+          />
+        )}
+        {payments.map(item => (
+          <PpListCard
+            key={item.escrowId}
+            payment={item}
+            onPress={() => {
+              setActivePpId(item.escrowId);
+              setEngineMessage('');
+              setScreen('escrow-active');
+            }}
+          />
+        ))}
         <InfoBanner
-          title="Funds stay protected"
-          message="AirLipa holds the payment until the agreed release conditions are met."
+          title="How protection works"
+          message="Accept terms, fund through the licensed partner, then release only after you confirm delivery. A dispute freezes the money instead of moving it."
         />
       </>,
       { onBack: goBack },
     );
   } else if (screen === 'escrow-create') {
     content = page(
-      'CREATE ESCROW',
+      'NEW PROTECTED PAYMENT',
       <>
-        <Text style={styles.pageTitle}>Set up a protected payment</Text>
+        <StepLabel step="1" total="3" label="Describe the deal" />
+        <Text style={styles.pageTitle}>What are you paying for?</Text>
+        <Text style={styles.mutedText}>
+          We record these details immutably. Both sides must accept the same version.
+        </Text>
         <Field
-          label="What are you paying for?"
+          label="Item or service"
           value={escrowName}
           onChangeText={setEscrowName}
-          placeholder="e.g. Laptop purchase"
+          placeholder="e.g. Refurbished laptop"
         />
         <Field
-          label="Seller or recipient"
+          label="Seller name"
           value={escrowCounterparty}
           onChangeText={setEscrowCounterparty}
-          placeholder="Enter their name"
+          placeholder="Enter the seller name"
         />
         <AmountField value={escrowAmount} onChangeText={setEscrowAmount} />
         <Field
           label="Release terms"
           value={escrowTerms}
           onChangeText={setEscrowTerms}
-          placeholder="Describe when funds should be released"
+          placeholder="When should the money be released?"
           multiline
         />
-        <PrimaryButton title="Review escrow" onPress={() => setScreen('escrow-review')} />
+        {engineMessage !== '' && (
+          <Text accessibilityRole="alert" style={styles.errorMessage}>
+            {engineMessage}
+          </Text>
+        )}
+        <PrimaryButton
+          title="Review terms and fees"
+          onPress={() => {
+            const amount = Number(escrowAmount.replace(/\D/g, ''));
+            if (!escrowName.trim() || !escrowCounterparty.trim()) {
+              setEngineMessage('Add the item and the seller before continuing.');
+              return;
+            }
+            if (!Number.isInteger(amount) || amount < 1000) {
+              setEngineMessage('Enter a whole amount of TZS 1,000 or more.');
+              return;
+            }
+            try {
+              const payment = createPilotDraft(engine, {
+                humanReference: `PP-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.floor(
+                  Math.random() * 90 + 10,
+                )}`,
+                requiredAmount: amount,
+              });
+              setActivePpId(payment.escrowId);
+              setEngineMessage('');
+              setScreen('escrow-terms');
+            } catch (error) {
+              setEngineMessage(
+                error instanceof Error ? error.message : 'The agreement could not be drafted.',
+              );
+              bump();
+            }
+          }}
+        />
+      </>,
+      { onBack: goBack },
+    );
+  } else if (screen === 'escrow-terms') {
+    const fees = activePp ? engine.feeBreakdown(activePp.escrowId) : null;
+    content = page(
+      'TERMS AND FEES',
+      <>
+        <StepLabel step="2" total="3" label="Accept the terms" />
+        <Text style={styles.pageTitle}>Check the terms before you accept</Text>
+        <Text style={styles.mutedText}>
+          Nothing is charged until you accept and then pay through the licensed partner.
+        </Text>
+        {activePp && fees ? (
+          <>
+            <SummaryCard
+              rows={[
+                ['Agreement', activePp.humanReference],
+                ['Payment for', escrowName],
+                ['Seller', escrowCounterparty],
+                ['You fund', `TZS ${fees.gross.toLocaleString('en-US')}`],
+                ['Seller receives', `TZS ${fees.merchant.toLocaleString('en-US')}`],
+                ['AirLipa fee', `TZS ${fees.platformFee.toLocaleString('en-US')}`],
+                ['Partner fee', `TZS ${fees.partnerFee.toLocaleString('en-US')}`],
+                ['Tax', `TZS ${fees.tax.toLocaleString('en-US')}`],
+              ]}
+            />
+            <View style={styles.ppPolicyBlock}>
+              <Text style={styles.ppPolicyTitle}>POLICY VERSIONS YOU ARE ACCEPTING</Text>
+              <Text style={styles.ppPolicyLine}>
+                Release · {activePp.terms.releasePolicy.replace(/_/g, ' ').toLowerCase()}
+              </Text>
+              <Text style={styles.ppPolicyLine}>
+                Refund · {activePp.terms.refundPolicy.eligibilityWindowDays} days, original
+                payment route
+              </Text>
+              <Text style={styles.ppPolicyLine}>
+                Fees · {activePp.terms.feePolicyVersion.version}
+              </Text>
+              <Text style={styles.ppPolicyLine}>
+                Disputes · {activePp.terms.disputePolicyVersion}
+              </Text>
+              <Text style={styles.ppPolicyLine}>
+                Fund by · {new Date(activePp.terms.fundingDeadline).toLocaleString()}
+              </Text>
+            </View>
+            <InfoBanner
+              title="Fees are shown up front"
+              message="Every charge is listed here before you accept. We never deduct a fee you have not agreed to."
+            />
+            {engineMessage !== '' && (
+              <Text accessibilityRole="alert" style={styles.errorMessage}>
+                {engineMessage}
+              </Text>
+            )}
+            <PrimaryButton
+              title="Accept terms as buyer"
+              onPress={() => {
+                const current = engine.get(activePp.escrowId)!;
+                runPp(
+                  'accept terms',
+                  engine.recordAcceptance({
+                    protectedPaymentId: current.escrowId,
+                    actor: buyerActor,
+                    party: 'BUYER',
+                    channel: 'APP',
+                    language: 'en',
+                    deviceOrSessionEvidence: 'device:airlipa-app',
+                  }),
+                );
+                // Only move on once both parties have accepted the same version.
+                if (engine.get(current.escrowId)!.state === 'PAYMENT_PENDING') {
+                  setScreen('escrow-review');
+                }
+              }}
+            />
+            <SecondaryButton
+              title="Seller accepts too (demo)"
+              onPress={() => {
+                const current = engine.get(activePp.escrowId)!;
+                runPp(
+                  'seller acceptance',
+                  engine.recordAcceptance({
+                    protectedPaymentId: current.escrowId,
+                    actor: sellerActor,
+                    party: 'SELLER',
+                    channel: 'APP',
+                    language: 'en',
+                    deviceOrSessionEvidence: 'device:seller-app',
+                  }),
+                );
+                if (engine.get(current.escrowId)!.state === 'PAYMENT_PENDING') {
+                  setScreen('escrow-review');
+                }
+              }}
+            />
+          </>
+        ) : (
+          <EmptyState title="Nothing to show" message="Start a protected payment first." />
+        )}
       </>,
       { onBack: goBack },
     );
   } else if (screen === 'escrow-review') {
+    const awaiting = activePp !== undefined && activePp.state === 'PAYMENT_PENDING';
     content = page(
-      'REVIEW ESCROW',
+      'FUND AGREEMENT',
       <>
-        <Text style={styles.pageTitle}>Review escrow terms</Text>
-        <SummaryCard
-          rows={[
-            ['Payment for', escrowName],
-            ['Recipient', escrowCounterparty],
-            ['Amount', `TZS ${amountText(escrowAmount)}`],
-            ['Release terms', escrowTerms],
-          ]}
+        <StepLabel step="3" total="3" label="Fund and protect" />
+        <Text style={styles.pageTitle}>
+          {awaiting ? 'Pay through the licensed partner' : 'Accept the terms first'}
+        </Text>
+        <Text style={styles.mutedText}>
+          Your money moves to the partner safeguarded account. AirLipa only records what
+          you and the seller agreed.
+        </Text>
+        {activePp && (
+          <SummaryCard
+            rows={[
+              ['Agreement', activePp.humanReference],
+              ['State', stageFor(activePp.state).label],
+              ['Amount', `TZS ${activePp.terms.requiredAmount.toLocaleString('en-US')}`],
+              ['Custody route', activePp.terms.custodyRouteId],
+            ]}
+          />
+        )}
+        {engineMessage !== '' && (
+          <Text accessibilityRole="alert" style={styles.errorMessage}>
+            {engineMessage}
+          </Text>
+        )}
+        {awaiting && (
+          <>
+            <PrimaryButton
+              title={`Pay TZS ${(activePp?.terms.requiredAmount ?? 0).toLocaleString('en-US')}`}
+              onPress={() => {
+                if (!activePp) {
+                  return;
+                }
+                if (
+                  runPp(
+                    'initiate funding',
+                    engine.markFundingInitiated({
+                      ...envelope(activePp, buyerActor, 'buyer pays via licensed provider'),
+                      intentId: `INT-${activePp.humanReference}`,
+                    }),
+                  )
+                ) {
+                  const fresh = engine.get(activePp.escrowId)!;
+                  runPp(
+                    'confirm funding',
+                    engine.confirmFunding({
+                      envelope: envelope(fresh, webhookActor, 'provider webhook'),
+                      providerReference: `PRV-${activePp.humanReference}`,
+                      providerEventId: `PEV-${activePp.humanReference}`,
+                      authenticated: true,
+                      amount: activePp.terms.requiredAmount,
+                      currency: 'TZS',
+                      payerReference: BUYER.partyId,
+                      providerStatus: 'SUCCESS',
+                    }),
+                  );
+                  setScreen('escrow-active');
+                }
+              }}
+            />
+            <InfoBanner
+              title="Why it may still say pending"
+              message="A payment is only protected after the provider confirms it and our ledger records it. A screenshot or SMS is never enough."
+            />
+          </>
+        )}
+        {activePp && activePp.state === 'DRAFT' && (
+          <>
+            <Text style={styles.mutedText}>
+              Both the buyer and the seller must accept the same terms version before any
+              payment can be made.
+            </Text>
+            <PrimaryButton
+              title={
+                activePp.terms.termsAcceptance.some(a => a.party === 'BUYER')
+                  ? 'Seller accepts too (demo)'
+                  : 'Accept terms as buyer'
+              }
+              onPress={() => {
+                const current = engine.get(activePp.escrowId)!;
+                const buyerAlready = current.terms.termsAcceptance.some(
+                  a => a.party === 'BUYER',
+                );
+                runPp(
+                  buyerAlready ? 'seller acceptance' : 'buyer acceptance',
+                  engine.recordAcceptance({
+                    protectedPaymentId: current.escrowId,
+                    actor: buyerAlready ? sellerActor : buyerActor,
+                    party: buyerAlready ? 'SELLER' : 'BUYER',
+                    channel: 'APP',
+                    language: 'en',
+                    deviceOrSessionEvidence: buyerAlready ? 'device:seller-app' : 'device:airlipa-app',
+                  }),
+                );
+              }}
+            />
+          </>
+        )}
+      </>,
+      { onBack: goBack },
+    );
+  } else if (screen === 'escrow-dispute') {
+    const available = activePp ? activePp.allocations.unallocatedProtected : 0;
+    content = page(
+      'RAISE A DISPUTE',
+      <>
+        <Text style={styles.pageTitle}>Tell us what went wrong</Text>
+        <Text style={styles.mutedText}>
+          An eligible dispute freezes the money while an independent analyst reviews it. It
+          does not move anything.
+        </Text>
+        <Text style={styles.ppFrozenNote}>
+          Up to TZS {available.toLocaleString('en-US')} can be frozen.
+        </Text>
+        <Field label="Reason" value={disputeReason} onChangeText={setDisputeReason} />
+        <Field
+          label="What happened?"
+          value={disputeDetail}
+          onChangeText={setDisputeDetail}
+          placeholder="Describe the problem and any evidence you have"
+          multiline
         />
+        {engineMessage !== '' && (
+          <Text accessibilityRole="alert" style={styles.errorMessage}>
+            {engineMessage}
+          </Text>
+        )}
         <PrimaryButton
-          title="Create escrow"
+          title="Freeze the money and open a dispute"
           onPress={() => {
-            setEscrowStatus('Awaiting delivery');
-            setScreen('escrow-active');
+            if (!activePp) {
+              return;
+            }
+            const amount = Number(disputeReason.replace(/\D/g, '')) || available;
+            if (
+              runPp(
+                'open dispute',
+                engine.openDispute({
+                  ...envelope(activePp, buyerActor, disputeDetail || 'buyer dispute'),
+                  reasonCode: disputeReason || 'NOT_AS_DESCRIBED',
+                  description: disputeDetail,
+                  disputedAmount: Math.min(amount, available),
+                  evidenceRefs: ['app:buyer-statement'],
+                }),
+              )
+            ) {
+              setScreen('escrow-active');
+            }
           }}
         />
+        <InfoBanner
+          title="What happens next"
+          message="You get a case reference. An analyst who is not you or the seller reviews the evidence, then decides refund, release or split."
+        />
+      </>,
+      { onBack: goBack },
+    );
+  } else if (screen === 'escrow-ledger') {
+    content = page(
+      'LEDGER AND AUDIT',
+      <>
+        <Text style={styles.pageTitle}>Where every shilling came from</Text>
+        <Text style={styles.mutedText}>
+          This is the record behind agreement{' '}
+          {activePp?.humanReference ?? '—'}. Entries are immutable; corrections appear as
+          new linked entries.
+        </Text>
+        {activePp ? (
+          <>
+            <PpLedger
+              journals={engine.ledger.journalsFor(activePp.escrowId)}
+              balances={engine.ledger.balancesFor(activePp.escrowId).balances}
+            />
+            <SectionHeading title="Action history" />
+            {activePp.audit.map(event => (
+              <View key={event.eventId} style={styles.ppAuditRow}>
+                <Text style={styles.ppAuditAction}>{event.action}</Text>
+                <Text style={styles.ppAuditMeta}>
+                  {event.beforeState} → {event.afterState} · {event.actorRole}
+                </Text>
+                {event.reason ? (
+                  <Text style={styles.ppAuditReason}>{event.reason}</Text>
+                ) : null}
+                <Text style={styles.ppAuditRef}>
+                  {event.correlationId} · {event.at}
+                </Text>
+              </View>
+            ))}
+          </>
+        ) : (
+          <EmptyState title="No agreement selected" message="Open an agreement first." />
+        )}
       </>,
       { onBack: goBack },
     );
   } else if (screen === 'escrow-active') {
-    content = page(
-      'ESCROW DETAILS',
-      <>
-        <View style={styles.escrowIcon}>
-          <Text style={styles.badgeGlyph}>◇</Text>
-        </View>
-        <Text style={styles.pageTitle}>{escrowName}</Text>
-        <Text style={styles.mutedText}>With {escrowCounterparty}</Text>
-        <Text style={styles.amountLarge}>TZS {amountText(escrowAmount)}</Text>
-        <StatusBadge status={escrowStatus} />
-        <SectionHeading title="Release terms" />
-        <Text style={styles.bodyText}>{escrowTerms}</Text>
-        <InfoBanner
-          title="Your funds are protected"
-          message="Release funds when the agreed conditions have been met."
-        />
-        <PrimaryButton
-          title="Release funds"
-          onPress={() => {
-            setEscrowStatus('Funds released');
-            setScreen('escrow');
-          }}
-        />
-        <LinkButton
-          title="Request a refund"
-          onPress={() => {
-            setEscrowStatus('Refund requested');
-            setScreen('escrow');
-          }}
-        />
-      </>,
-      { onBack: goBack },
+    content = activePp ? (
+      <PpDetail
+        payment={activePp}
+        engine={engine}
+        message={engineMessage}
+        onMessage={setEngineMessage}
+        onAction={(label, outcome) => runPp(label, outcome)}
+        onBack={goBack}
+        onOpenDispute={() => setScreen('escrow-dispute')}
+        onOpenLedger={() => setScreen('escrow-ledger')}
+        onShow={reference => {
+          setActivePpId(reference);
+          bump();
+        }}
+      />
+    ) : (
+      page(
+        'PROTECTED PAYMENT',
+        <EmptyState
+          title="No agreement open"
+          message="Start a protected payment to see its full lifecycle."
+        />,
+        { onBack: goBack },
+      )
     );
+  
   } else if (screen === 'security') {
     content = page(
       'SECURITY',
@@ -1806,6 +2251,7 @@ function SecondaryButton({ title, onPress }: { title: string; onPress: () => voi
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={title}
       onPress={onPress}
       style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}>
       <Text style={styles.secondaryButtonText}>{title}</Text>
@@ -2389,6 +2835,663 @@ function NotificationRow({
     </View>
   );
 }
+
+const STAGE_ORDER: AggregateState[] = [
+  'DRAFT',
+  'PAYMENT_PENDING',
+  'FUNDED_PROTECTED',
+  'FULFILMENT_IN_PROGRESS',
+  'AWAITING_ACCEPTANCE',
+  'OUTCOME_COMMITTED',
+  'EXECUTION_PENDING',
+  'SETTLED',
+];
+
+function PpListCard({
+  payment,
+  onPress,
+}: {
+  payment: ProtectedPayment;
+  onPress: () => void;
+}) {
+  const stage = stageFor(payment.state);
+  const held = payment.allocations.unallocatedProtected;
+  const frozen = payment.allocations.disputeFrozen;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Open ${payment.humanReference}`}
+      onPress={onPress}
+      style={styles.ppListCard}>
+      <View style={styles.ppListTop}>
+        <Text style={styles.ppListRef}>{payment.humanReference}</Text>
+        <Text style={styles.ppListState}>{stage.label.toUpperCase()}</Text>
+      </View>
+      <Text style={styles.ppListTitle}>{payment.terms.orderSnapshot.items[0]?.label ?? 'Order'}</Text>
+      <Text style={styles.ppListAmount}>
+        {held > 0 ? `TZS ${held.toLocaleString('en-US')} protected` : stage.customerCopy}
+      </Text>
+      {frozen > 0 && (
+        <Text style={styles.ppListFrozen}>
+          TZS {frozen.toLocaleString('en-US')} frozen in dispute
+        </Text>
+      )}
+    </Pressable>
+  );
+}
+
+function StateRail({ state }: { state: AggregateState }) {
+  const index = STAGE_ORDER.indexOf(state);
+  const offTrack = index === -1;
+  return (
+    <View style={styles.ppRail}>
+      {STAGE_ORDER.map((stageState, stageIndex) => {
+        const reached = !offTrack && stageIndex <= index;
+        const isCurrent = !offTrack && stageIndex === index;
+        return (
+          <View key={stageState} style={styles.ppRailItem}>
+            <View
+              style={[
+                styles.ppRailDot,
+                reached && styles.ppRailDotReached,
+                isCurrent && styles.ppRailDotCurrent,
+              ]}
+            />
+            {stageIndex < STAGE_ORDER.length - 1 && (
+              <View style={[styles.ppRailLine, reached && styles.ppRailLineReached]} />
+            )}
+          </View>
+        );
+      })}
+      <Text style={styles.ppRailCaption}>
+        {offTrack ? stageFor(state).label.toUpperCase() : `${index + 1} of ${STAGE_ORDER.length} · ${stageFor(state).label}`}
+      </Text>
+    </View>
+  );
+}
+
+function DimensionGrid({ dimensions }: { dimensions: Dimensions }) {
+  const rows: Array<[string, string]> = [
+    ['Agreement', dimensions.agreement],
+    ['Funding', dimensions.funding],
+    ['Fulfilment', dimensions.fulfilment],
+    ['Dispute', dimensions.dispute],
+    ['Allocation', dimensions.allocation],
+    ['Transfer', dimensions.transfer],
+    ['Reconciliation', dimensions.reconciliation],
+  ];
+  return (
+    <View style={styles.ppDimGrid}>
+      {rows.map(([label, value]) => (
+        <View key={label} style={styles.ppDimRow}>
+          <Text style={styles.ppDimLabel}>{label.toUpperCase()}</Text>
+          <Text style={styles.ppDimValue}>{value}</Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function PpLedger({
+  journals,
+  balances,
+}: {
+  journals: JournalHeader[];
+  balances: Record<string, number>;
+}) {
+  return (
+    <>
+      <SectionHeading title="Double-entry journals" />
+      {journals.map(journal => (
+        <View key={journal.journalId} style={styles.ppJournal}>
+          <View style={styles.ppJournalHead}>
+            <Text style={styles.ppJournalRule}>{journal.postingRule}</Text>
+            <Text style={styles.ppJournalRef}>{journal.journalId}</Text>
+          </View>
+          {journal.lines.map((line, lineIndex) => (
+            <View key={`${journal.journalId}-${lineIndex}`} style={styles.ppJournalLine}>
+              <Text style={styles.ppJournalAccount}>
+                {line.account} · {CHART_OF_ACCOUNTS[line.account as keyof typeof CHART_OF_ACCOUNTS]}
+              </Text>
+              <Text style={styles.ppJournalDebit}>
+                {line.side === 'DEBIT' ? line.amount.toLocaleString('en-US') : ''}
+              </Text>
+              <Text style={styles.ppJournalCredit}>
+                {line.side === 'CREDIT' ? line.amount.toLocaleString('en-US') : ''}
+              </Text>
+            </View>
+          ))}
+          <Text style={styles.ppJournalFoot}>
+            {journal.postingRuleVersion} · {journal.correlationId}
+          </Text>
+        </View>
+      ))}
+      <SectionHeading title="Account balances" />
+      <View style={styles.ppBalances}>
+        {Object.entries(balances)
+          .filter(([, value]) => value !== 0)
+          .map(([account, value]) => (
+            <View key={account} style={styles.ppBalanceRow}>
+              <Text style={styles.ppBalanceLabel}>
+                {account} · {CHART_OF_ACCOUNTS[account as keyof typeof CHART_OF_ACCOUNTS]}
+              </Text>
+              <Text style={styles.ppBalanceValue}>TZS {value.toLocaleString('en-US')}</Text>
+            </View>
+          ))}
+        {Object.values(balances).every(value => value === 0) && (
+          <Text style={styles.ppBalanceEmpty}>No balance on this agreement yet.</Text>
+        )}
+      </View>
+    </>
+  );
+}
+
+function PpAction({
+  label,
+  onPress,
+  tone = 'primary',
+}: {
+  label: string;
+  onPress: () => void;
+  tone?: 'primary' | 'ghost' | 'danger';
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.ppAction,
+        tone === 'primary' && styles.ppActionPrimary,
+        tone === 'ghost' && styles.ppActionGhost,
+        tone === 'danger' && styles.ppActionDanger,
+        pressed && styles.pressed,
+      ]}>
+      <Text
+        style={[
+          styles.ppActionText,
+          tone === 'primary' && styles.ppActionTextPrimary,
+          tone === 'danger' && styles.ppActionTextDanger,
+        ]}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function PpDetail({
+  payment,
+  engine,
+  message,
+  onMessage,
+  onAction,
+  onBack,
+  onOpenDispute,
+  onOpenLedger,
+  onShow,
+}: {
+  payment: ProtectedPayment;
+  engine: ProtectedPaymentEngine;
+  message: string;
+  onMessage: (value: string) => void;
+  onAction: (label: string, outcome: { ok: boolean; rejection?: { message?: string } }) => boolean;
+  onBack: () => void;
+  onOpenDispute: () => void;
+  onOpenLedger: () => void;
+  onShow: (id: string) => void;
+}) {
+  const stage = stageFor(payment.state);
+  const held = payment.allocations.unallocatedProtected;
+  const frozen = payment.allocations.disputeFrozen;
+  const released = payment.allocations.merchantAllocated;
+  const refunded = payment.allocations.buyerRefundAllocated;
+  const stepUp = { ...buyerActor, stepUpAuthenticated: true };
+  const refresh = () => engine.get(payment.escrowId)!;
+
+  const eligible = engine.releaseEligibility(payment.escrowId);
+
+  return (
+    <Page title="PROTECTED PAYMENT" onBack={onBack}>
+      <View style={styles.ppHead}>
+        <Text style={styles.ppHeadRef}>{payment.humanReference}</Text>
+        <Text style={styles.ppHeadState}>{stage.label.toUpperCase()}</Text>
+      </View>
+      <Text style={styles.pageTitle}>
+        {payment.terms.orderSnapshot.items[0]?.label ?? 'Protected payment'}
+      </Text>
+      <Text style={styles.mutedText}>
+        With {payment.seller.displayName} · agreed {new Date(payment.createdAt).toLocaleDateString()}
+      </Text>
+      <StateRail state={payment.state} />
+      <View style={styles.ppStatusCard}>
+        <Text style={styles.ppStatusCopy}>{customerStatusLine(payment, 'BUYER')}</Text>
+        {payment.state !== 'AWAITING_ACCEPTANCE' && payment.state !== 'DISPUTE_FROZEN' && (
+          <Text style={styles.ppStatusSub}>{stage.customerCopy}</Text>
+        )}
+      </View>
+
+      <SectionHeading title="Money position" />
+      <View style={styles.ppAmountGrid}>
+        <PpAmount label="PROTECTED" value={held} accent />
+        <PpAmount label="FROZEN" value={frozen} />
+        <PpAmount label="RELEASED TO SELLER" value={released} />
+        <PpAmount label="BACK TO YOU" value={refunded} />
+      </View>
+      <Text style={styles.ppConservation}>
+        Confirmed funding TZS {payment.funding.confirmedFundingAmount.toLocaleString('en-US')} ·
+        version {payment.version}
+      </Text>
+
+      {message !== '' && (
+        <Text accessibilityRole="alert" style={styles.errorMessage}>
+          {message}
+        </Text>
+      )}
+
+      <SectionHeading title="What you can do" />
+      {payment.state === 'DRAFT' && (
+        <>
+          <PpAction
+            label="Accept terms as buyer"
+            onPress={() =>
+              onAction(
+                'accept terms',
+                engine.recordAcceptance({
+                  protectedPaymentId: payment.escrowId,
+                  actor: buyerActor,
+                  party: 'BUYER',
+                  channel: 'APP',
+                  language: 'en',
+                  deviceOrSessionEvidence: 'device:airlipa-app',
+                }),
+              )
+            }
+          />
+          <PpAction
+            label="Seller accepts (demo)"
+            tone="ghost"
+            onPress={() =>
+              onAction(
+                'seller accepts',
+                engine.recordAcceptance({
+                  protectedPaymentId: payment.escrowId,
+                  actor: sellerActor,
+                  party: 'SELLER',
+                  channel: 'APP',
+                  language: 'en',
+                  deviceOrSessionEvidence: 'device:seller-app',
+                }),
+              )
+            }
+          />
+        </>
+      )}
+      {payment.state === 'PAYMENT_PENDING' && (
+        <PpAction
+          label={`Pay TZS ${payment.terms.requiredAmount.toLocaleString('en-US')} to the licensed partner`}
+          onPress={() => {
+            if (
+              !onAction(
+                'initiate funding',
+                engine.markFundingInitiated({
+                  ...envelope(refresh(), buyerActor, 'buyer pays'),
+                  intentId: `INT-${payment.humanReference}`,
+                }),
+              )
+            ) {
+              return;
+            }
+            const pending = refresh();
+            onAction(
+              'provider confirmation',
+              engine.confirmFunding({
+                envelope: envelope(pending, webhookActor, 'provider webhook'),
+                providerReference: `PRV-${payment.humanReference}`,
+                providerEventId: `PEV-${payment.humanReference}`,
+                authenticated: true,
+                amount: payment.terms.requiredAmount,
+                currency: 'TZS',
+                payerReference: BUYER.partyId,
+                providerStatus: 'SUCCESS',
+              }),
+            );
+          }}
+        />
+      )}
+      {payment.state === 'FUNDED_PROTECTED' && (
+        <>
+          <PpAction
+            label="Seller has started fulfilment"
+            onPress={() =>
+              onAction(
+                'fulfilment started',
+                engine.startFulfilment(envelope(refresh(), sellerActor, 'seller dispatches')),
+              )
+            }
+          />
+          <PpAction
+            label="Seller declined — refund me"
+            tone="ghost"
+            onPress={() =>
+              onAction(
+                'seller declined',
+                engine.sellerDeclines(envelope(refresh(), sellerActor, 'out of stock')),
+              )
+            }
+          />
+        </>
+      )}
+      {payment.state === 'FULFILMENT_IN_PROGRESS' && (
+        <PpAction
+          label="Record verified delivery evidence"
+          onPress={() =>
+            onAction(
+              'delivery verified',
+              engine.verifyDelivery({
+                envelope: envelope(refresh(), financeOpsActor, 'courier evidence'),
+                evidenceRef: `COURIER-${payment.humanReference}`,
+                evidenceSource: 'COURIER',
+                reportedBy: 'COURIER',
+              }),
+            )
+          }
+        />
+      )}
+      {payment.state === 'AWAITING_ACCEPTANCE' && (
+        <>
+          <PpAction
+            label={`Confirm delivery and release TZS ${held.toLocaleString('en-US')}`}
+            onPress={() =>
+              onAction(
+                'buyer release',
+                engine.buyerRelease(
+                  envelope(refresh(), stepUp, 'BUYER_CONFIRMED_DELIVERY'),
+                ),
+              )
+            }
+          />
+          {!eligible.eligible && (
+            <Text style={styles.ppBlockedReason}>{eligible.reason}</Text>
+          )}
+          <PpAction label="Something is wrong — raise a dispute" tone="danger" onPress={onOpenDispute} />
+          <PpAction
+            label="Remind the buyer (seller view)"
+            tone="ghost"
+            onPress={() =>
+              onAction(
+                'seller reminder',
+                engine.sellerRequestsRelease(envelope(refresh(), sellerActor, 'polite reminder')),
+              )
+            }
+          />
+        </>
+      )}
+      {payment.state === 'DISPUTE_FROZEN' && payment.dimensions.dispute !== 'DECIDED' && (
+        <>
+          <PpAction
+            label="Assign an independent analyst"
+            onPress={() =>
+              onAction(
+                'assign analyst',
+                engine.assignAnalyst({
+                  ...envelope(refresh(), financeOpsActor, 'case triage'),
+                  analystId: 'ops-analyst-01',
+                }),
+              )
+            }
+          />
+          <PpAction
+            label="Decide: refund the buyer"
+            tone="ghost"
+            onPress={() =>
+              onAction(
+                'decision refund',
+                engine.recordDisputeDecision({
+                  ...envelope(refresh(), { id: 'ops-analyst-01', role: 'ANALYST' }, 'analyst decision'),
+                  outcome: 'REFUND',
+                  reasonCode: 'BUYER_EVIDENCE_ACCEPTED',
+                  checkerId: 'ops-manager-01',
+                }),
+              )
+            }
+          />
+          <PpAction
+            label="Withdraw the dispute"
+            tone="ghost"
+            onPress={() =>
+              onAction(
+                'withdraw dispute',
+                engine.withdrawDispute(envelope(refresh(), buyerActor, 'resolved with seller')),
+              )
+            }
+          />
+        </>
+      )}
+      {payment.state === 'OUTCOME_COMMITTED' && (
+        <PpAction
+          label="Send payout instructions to the provider"
+          onPress={() => {
+            if (
+              onAction(
+                'queue instructions',
+                engine.queueTransferInstructions(
+                  envelope(refresh(), schedulerActor, 'drain outbox'),
+                ),
+              )
+            ) {
+              engine.dispatchQueuedInstructions(payment.escrowId);
+            }
+          }}
+        />
+      )}
+      {payment.state === 'EXECUTION_PENDING' && (
+        <>
+          {payment.payables
+            .filter(payable => payable.state !== 'FINAL_SUCCESS')
+            .map(payable => {
+              const instruction = payment.instructions.find(
+                item => item.instructionId === payable.instructionId,
+              );
+              if (instruction === undefined) {
+                return null;
+              }
+              return (
+                <PpAction
+                  key={payable.payableId}
+                  label={`Provider confirms ${payable.purpose.toLowerCase().replace(/_/g, ' ')} · TZS ${payable.grossAmount.toLocaleString('en-US')}`}
+                  tone="ghost"
+                  onPress={() =>
+                    onAction(
+                      'provider final',
+                      engine.applyProviderResult({
+                        ...envelope(refresh(), webhookActor, 'provider webhook'),
+                        instructionId: instruction.instructionId,
+                        authenticated: true,
+                        rawStatus: 'SUCCESS',
+                      }),
+                    )
+                  }
+                />
+              );
+            })}
+          <PpAction
+            label="Certify against the custody statement"
+            tone="ghost"
+            onPress={() =>
+              onAction(
+                'reconciliation matched',
+                engine.recordReconciliationMatch({
+                  ...envelope(refresh(), financeOpsActor, 'daily reconciliation'),
+                  statementRef: `STMT-${new Date().toISOString().slice(0, 10)}`,
+                }),
+              )
+            }
+          />
+          <PpAction
+            label="Settle and close the agreement"
+            onPress={() =>
+              onAction(
+                'settle',
+                engine.settle(envelope(refresh(), schedulerActor, 'all legs final')),
+              )
+            }
+          />
+          {!engine.settlementEligibility(payment.escrowId).eligible && (
+            <Text style={styles.ppBlockedReason}>
+              {engine.settlementEligibility(payment.escrowId).reason}
+            </Text>
+          )}
+        </>
+      )}
+      {payment.state === 'EXECUTION_EXCEPTION' && (
+        <>
+          <PpAction
+            label="Query the provider and resolve the exception"
+            onPress={() =>
+              onAction(
+                'resolve exception',
+                engine.resolveException({
+                  ...envelope(refresh(), financeOpsActor, 'controlled recovery'),
+                  retryAuthorized: true,
+                }),
+              )
+            }
+          />
+          <PpAction
+            label="Simulate a provider timeout (UNKNOWN)"
+            tone="ghost"
+            onPress={() => {
+              const target = refresh().instructions.find(
+                instruction =>
+                  payment.payables.find(p => p.payableId === instruction.payableId)?.state !==
+                  'FINAL_SUCCESS',
+              );
+              if (target === undefined) {
+                onMessage('No open instruction to time out.');
+                return;
+              }
+              engine.provider.makeDangling(target.instructionId);
+              onAction(
+                'provider timeout',
+                engine.applyProviderResult({
+                  ...envelope(refresh(), webhookActor, 'provider timeout'),
+                  instructionId: target.instructionId,
+                  authenticated: true,
+                  rawStatus: 'TIMEOUT',
+                }),
+              );
+            }}
+          />
+        </>
+      )}
+      {payment.state === 'FUNDING_EXCEPTION' && (
+        <PpAction
+          label="Return the late payment on the original route"
+          onPress={() =>
+            onAction(
+              'return late funding',
+              engine.returnLateFunding(envelope(refresh(), financeOpsActor, 'quarantine release')),
+            )
+          }
+        />
+      )}
+      {payment.state === 'SETTLED' && (
+        <InfoBanner
+          title="Settled and reconciled"
+          message="Every transfer leg is final and the custody statement matched. A later complaint would open a linked recovery case rather than change this record."
+        />
+      )}
+
+      {payment.dispute && (
+        <>
+          <SectionHeading title="Dispute case" />
+          <View style={styles.ppDisputeCard}>
+            <Text style={styles.ppDisputeRef}>{payment.dispute.caseReference}</Text>
+            <Text style={styles.ppDisputeMeta}>
+              {payment.dispute.state} · {payment.dispute.reasonCode}
+            </Text>
+            <Text style={styles.ppDisputeAmount}>
+              TZS {payment.dispute.disputedAmount.toLocaleString('en-US')} frozen
+            </Text>
+            {payment.dispute.description !== '' && (
+              <Text style={styles.ppDisputeDetail}>{payment.dispute.description}</Text>
+            )}
+            {payment.dispute.decision && (
+              <Text style={styles.ppDisputeDecision}>
+                Decision · {payment.dispute.decision.outcome} · seller{' '}
+                {payment.dispute.decision.sellerAmount.toLocaleString('en-US')} / buyer{' '}
+                {payment.dispute.decision.buyerAmount.toLocaleString('en-US')}
+                {payment.dispute.decision.checkedBy
+                  ? ` · checked by ${payment.dispute.decision.checkedBy}`
+                  : ' · no checker required'}
+              </Text>
+            )}
+          </View>
+        </>
+      )}
+
+      {payment.payables.length > 0 && (
+        <>
+          <SectionHeading title="Payables and legs" />
+          {payment.payables.map(payable => (
+            <View key={payable.payableId} style={styles.ppPayable}>
+              <Text style={styles.ppPayableLabel}>
+                {payable.purpose.replace(/_/g, ' ').toLowerCase()}
+              </Text>
+              <Text style={styles.ppPayableAmount}>
+                TZS {payable.grossAmount.toLocaleString('en-US')}
+              </Text>
+              <Text style={styles.ppPayableState}>{payable.state}</Text>
+            </View>
+          ))}
+        </>
+      )}
+
+      <SectionHeading title="Engine state dimensions" />
+      <DimensionGrid dimensions={payment.dimensions} />
+      {payment.reconciliationCase && (
+        <InfoBanner
+          title={`Reconciliation case ${payment.reconciliationCase.caseId}`}
+          message={`${payment.reconciliationCase.cause} · TZS ${payment.reconciliationCase.differenceAmount.toLocaleString('en-US')} · owner ${payment.reconciliationCase.owner}${payment.reconciliationCase.resolvedAt ? ' · resolved' : ''}`}
+        />
+      )}
+      <SecondaryButton title="Open ledger and audit trail" onPress={onOpenLedger} />
+      <View style={styles.ppFooterSpacer} />
+      <Text style={styles.ppLegalNote}>
+        A protected payment is not a bank deposit and your money is not stored value. It is
+        held by our licensed partner while the agreement is live, and the arrangement is
+        still pending final regulatory approval.
+      </Text>
+      <LinkButton
+        title="Back to all protected payments"
+        onPress={() => {
+          onShow(payment.escrowId);
+          onBack();
+        }}
+      />
+    </Page>
+  );
+}
+
+function PpAmount({
+  label,
+  value,
+  accent,
+}: {
+  label: string;
+  value: number;
+  accent?: boolean;
+}) {
+  return (
+    <View style={styles.ppAmountCell}>
+      <Text style={styles.ppAmountLabel}>{label}</Text>
+      <Text style={[styles.ppAmountValue, accent && styles.ppAmountValueAccent]}>
+        {value.toLocaleString('en-US')}
+      </Text>
+    </View>
+  );
+}
+
 
 function EmptyState({ title, message }: { title: string; message: string }) {
   return (
@@ -3534,6 +4637,547 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     marginTop: 4,
   },
+  // --- Protected Payment (engine-driven) ---
+  ppEmptyPitch: {
+    backgroundColor: colors.ink,
+    borderRadius: 16,
+    padding: 18,
+    marginTop: 14,
+  },
+  ppEmptyPitchTitle: {
+    color: colors.surface,
+    fontSize: 17,
+    fontWeight: '800',
+    letterSpacing: -0.2,
+  },
+  ppEmptyPitchBody: {
+    color: colors.whiteSoft,
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 6,
+  },
+  ppEmptyPitchCta: {
+    color: colors.gold,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 1.4,
+    marginTop: 14,
+  },
+  ppFocusCard: {
+    backgroundColor: colors.cream,
+    borderRadius: 16,
+    padding: 18,
+    marginTop: 14,
+    borderTopWidth: 3,
+    borderTopColor: colors.clay,
+  },
+  ppFocusTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  ppFocusKicker: {
+    color: colors.clay,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.6,
+  },
+  ppFocusState: {
+    color: colors.ink,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.2,
+  },
+  ppFocusAmount: {
+    color: colors.ink,
+    fontSize: 26,
+    fontWeight: '800',
+    letterSpacing: -0.6,
+    marginTop: 10,
+  },
+  ppFocusTitle: {
+    color: colors.navy,
+    fontSize: 14,
+    fontWeight: '600',
+    marginTop: 4,
+  },
+  ppFocusNote: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 8,
+  },
+  ppSummaryCard: {
+    backgroundColor: colors.ink,
+    borderRadius: 16,
+    padding: 18,
+    marginTop: 16,
+  },
+  ppSummaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  ppSummaryItem: {
+    flex: 1,
+  },
+  ppSummaryDivider: {
+    width: 1,
+    alignSelf: 'stretch',
+    backgroundColor: colors.whiteHairline,
+    marginHorizontal: 14,
+  },
+  ppSummaryLabel: {
+    color: colors.gold,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.6,
+  },
+  ppSummaryValue: {
+    color: colors.surface,
+    fontSize: 22,
+    fontWeight: '800',
+    letterSpacing: -0.4,
+    marginTop: 6,
+  },
+  ppSummaryNote: {
+    color: colors.whiteFaint,
+    fontSize: 11,
+    lineHeight: 16,
+    marginTop: 14,
+  },
+  ppListCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+  },
+  ppListTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  ppListRef: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1.2,
+  },
+  ppListState: {
+    color: colors.clay,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.4,
+  },
+  ppListTitle: {
+    color: colors.ink,
+    fontSize: 16,
+    fontWeight: '700',
+    marginTop: 8,
+  },
+  ppListAmount: {
+    color: colors.navy,
+    fontSize: 13,
+    marginTop: 4,
+  },
+  ppListFrozen: {
+    color: colors.red,
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 4,
+  },
+  ppHead: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 14,
+  },
+  ppHeadRef: {
+    color: colors.muted,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 1.4,
+  },
+  ppHeadState: {
+    color: colors.clay,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 1.6,
+  },
+  ppRail: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    marginTop: 18,
+  },
+  ppRailItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  ppRailDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: colors.creamDeep,
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+  },
+  ppRailDotReached: {
+    backgroundColor: colors.ink,
+    borderColor: colors.ink,
+  },
+  ppRailDotCurrent: {
+    backgroundColor: colors.clay,
+    borderColor: colors.clay,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+  },
+  ppRailLine: {
+    width: 18,
+    height: 2,
+    backgroundColor: colors.creamDeep,
+  },
+  ppRailLineReached: {
+    backgroundColor: colors.ink,
+  },
+  ppRailCaption: {
+    width: '100%',
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1.2,
+    marginTop: 10,
+  },
+  ppStatusCard: {
+    backgroundColor: colors.cream,
+    borderLeftWidth: 3,
+    borderLeftColor: colors.clay,
+    borderRadius: 10,
+    padding: 16,
+    marginTop: 16,
+  },
+  ppStatusCopy: {
+    color: colors.ink,
+    fontSize: 15,
+    lineHeight: 22,
+    fontWeight: '500',
+  },
+  ppStatusSub: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 8,
+  },
+  ppAmountGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  ppAmountCell: {
+    width: '47%',
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+  },
+  ppAmountLabel: {
+    color: colors.muted,
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 1.3,
+  },
+  ppAmountValue: {
+    color: colors.ink,
+    fontSize: 18,
+    fontWeight: '800',
+    marginTop: 6,
+  },
+  ppAmountValueAccent: {
+    color: colors.clay,
+  },
+  ppConservation: {
+    color: colors.muted,
+    fontSize: 11,
+    marginTop: 10,
+  },
+  ppAction: {
+    borderRadius: 12,
+    paddingVertical: 15,
+    paddingHorizontal: 16,
+    marginBottom: 10,
+    borderWidth: 1,
+  },
+  ppActionPrimary: {
+    backgroundColor: colors.ink,
+    borderColor: colors.ink,
+  },
+  ppActionGhost: {
+    backgroundColor: colors.surface,
+    borderColor: colors.inkHairline,
+  },
+  ppActionDanger: {
+    backgroundColor: colors.claySoft,
+    borderColor: colors.clay,
+  },
+  ppActionText: {
+    color: colors.navy,
+    fontSize: 14,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  ppActionTextPrimary: {
+    color: colors.surface,
+  },
+  ppActionTextDanger: {
+    color: colors.clay,
+  },
+  ppBlockedReason: {
+    color: colors.red,
+    fontSize: 12,
+    lineHeight: 18,
+    marginBottom: 10,
+  },
+  ppFrozenNote: {
+    color: colors.clay,
+    fontSize: 13,
+    fontWeight: '700',
+    marginTop: 10,
+  },
+  ppPolicyBlock: {
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+    marginTop: 14,
+  },
+  ppPolicyTitle: {
+    color: colors.clay,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.6,
+    marginBottom: 10,
+  },
+  ppPolicyLine: {
+    color: colors.navy,
+    fontSize: 13,
+    marginBottom: 6,
+  },
+  ppDisputeCard: {
+    backgroundColor: colors.claySoft,
+    borderRadius: 12,
+    padding: 16,
+  },
+  ppDisputeRef: {
+    color: colors.ink,
+    fontSize: 14,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+  },
+  ppDisputeMeta: {
+    color: colors.clay,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1,
+    marginTop: 4,
+  },
+  ppDisputeAmount: {
+    color: colors.ink,
+    fontSize: 17,
+    fontWeight: '800',
+    marginTop: 8,
+  },
+  ppDisputeDetail: {
+    color: colors.navy,
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 8,
+  },
+  ppDisputeDecision: {
+    color: colors.ink,
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 10,
+  },
+  ppPayable: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderRadius: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+  },
+  ppPayableLabel: {
+    flex: 1,
+    color: colors.navy,
+    fontSize: 13,
+    fontWeight: '600',
+    textTransform: 'capitalize',
+  },
+  ppPayableAmount: {
+    color: colors.ink,
+    fontSize: 13,
+    fontWeight: '700',
+    marginRight: 10,
+  },
+  ppPayableState: {
+    color: colors.muted,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+  },
+  ppDimGrid: {
+    backgroundColor: colors.ink,
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+  },
+  ppDimRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255,255,255,0.08)',
+  },
+  ppDimLabel: {
+    color: colors.whiteFaint,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 1.4,
+  },
+  ppDimValue: {
+    color: colors.gold,
+    fontSize: 12,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+  },
+  ppJournal: {
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+  },
+  ppJournalHead: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  ppJournalRule: {
+    color: colors.ink,
+    fontSize: 12,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+  },
+  ppJournalRef: {
+    color: colors.muted,
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  ppJournalLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 5,
+  },
+  ppJournalAccount: {
+    flex: 1,
+    color: colors.navy,
+    fontSize: 12,
+  },
+  ppJournalDebit: {
+    width: 74,
+    textAlign: 'right',
+    color: colors.navy,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  ppJournalCredit: {
+    width: 74,
+    textAlign: 'right',
+    color: colors.clay,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  ppJournalFoot: {
+    color: colors.muted,
+    fontSize: 10,
+    marginTop: 8,
+  },
+  ppBalances: {
+    backgroundColor: colors.cream,
+    borderRadius: 12,
+    padding: 14,
+  },
+  ppBalanceRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 7,
+  },
+  ppBalanceLabel: {
+    flex: 1,
+    color: colors.navy,
+    fontSize: 12,
+    marginRight: 10,
+  },
+  ppBalanceValue: {
+    color: colors.ink,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  ppBalanceEmpty: {
+    color: colors.muted,
+    fontSize: 12,
+  },
+  ppAuditRow: {
+    backgroundColor: colors.surface,
+    borderRadius: 10,
+    padding: 14,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+  },
+  ppAuditAction: {
+    color: colors.ink,
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  ppAuditMeta: {
+    color: colors.clay,
+    fontSize: 11,
+    fontWeight: '700',
+    marginTop: 3,
+  },
+  ppAuditReason: {
+    color: colors.navy,
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 6,
+  },
+  ppAuditRef: {
+    color: colors.muted,
+    fontSize: 10,
+    marginTop: 6,
+  },
+  ppFooterSpacer: {
+    height: 8,
+  },
+  ppLegalNote: {
+    color: colors.muted,
+    fontSize: 11,
+    lineHeight: 17,
+    marginTop: 14,
+  },
+
 });
 
 export default App;
