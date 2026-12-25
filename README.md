@@ -23,6 +23,13 @@ The app includes onboarding and identity review, a wallet dashboard, bank transf
 > pins both halves of this split: navigation must offer "Escrow", and an outbound payload containing
 > it must still be rejected. Do not "make the wording consistent" across that boundary.
 
+> **Top-up sources are tiles, not text — added 2026-12-25.** Add money offers exactly four providers
+> (Airtel Money, M-PESA, Mix by YAS, HaloPesa) as `DEPOSIT_PROVIDERS` in `App.tsx`; the free-text
+> "Money from" and "Account or mobile number" fields it replaced are gone, because a closed set should
+> not be typed. Watch the interaction with **PD-02**: `assertSharePayloadSafe()` rejects institution
+> names — `AIRTEL` and `HALOPESA` among them — in anything that leaves the device. A top-up is safe to
+> name the provider on screen and in the local ledger row; a top-up *notification template* must not.
+
 ## Install dependencies
 
 Run this after cloning, and again after pulling a branch that changed `package.json`:

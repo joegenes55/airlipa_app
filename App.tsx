@@ -257,8 +257,9 @@ function AppContent() {
   const [transferAccount, setTransferAccount] = useState('0123 4567 890');
   const [transferAmount, setTransferAmount] = useState('75000');
   const [depositAmount, setDepositAmount] = useState('50000');
-  const [depositSource, setDepositSource] = useState('Tigo Pesa');
-  const [depositReference, setDepositReference] = useState('0754 000 111');
+  // Starts empty on purpose: the four providers are tap-to-select, so there is no sensible default
+  // to pre-type, and a pre-selected one would be a guess about where the user's money lives.
+  const [depositProviderKey, setDepositProviderKey] = useState<DepositProviderKey | null>(null);
   const [depositError, setDepositError] = useState('');
   const [billProvider, setBillProvider] = useState('TANESCO - Electricity (LUKU)');
   const [billReference, setBillReference] = useState('0420 6812');
@@ -420,6 +421,10 @@ function AppContent() {
       {children}
     </Page>
   );
+
+  // Resolved once, because three deposit screens all need it: the picker, the review row and the
+  // ledger entry must agree on which provider the money came from.
+  const depositProvider = DEPOSIT_PROVIDERS.find(item => item.key === depositProviderKey) ?? null;
 
   let content: ReactNode;
 
@@ -1207,45 +1212,61 @@ function AppContent() {
       () => setScreen('transactions'),
     );
   } else if (screen === 'deposit-amount') {
+    const numericAmount = Number(depositAmount.replace(/\D/g, '')) || 0;
+    const amountReady = numericAmount >= 1000 && numericAmount <= 5_000_000;
     content = page(
       'ADD MONEY',
       <>
         <Text style={styles.pageTitle}>Add money to your wallet</Text>
-        <Text style={styles.mutedText}>
-          Choose the account the money comes from. Your balance updates once the provider
-          confirms it.
-        </Text>
+        <ProviderPicker
+          selected={depositProviderKey}
+          onSelect={key => {
+            setDepositProviderKey(key);
+            setDepositError('');
+          }}
+        />
+        {/* Names the provider that was just tapped, so the screen reacts to the selection instead of
+            looking like a form that never noticed it. Replaces the old "choose the account the money
+            comes from" line, which described a field this picker no longer has. */}
+        {depositProvider !== null && (
+          <Text style={styles.depositNote}>
+            Your balance updates once {depositProvider.name} confirms the top-up.
+          </Text>
+        )}
         <AmountField
           value={depositAmount}
           onChangeText={value => {
             setDepositAmount(value);
             setDepositError('');
           }}
-          note="No fee to add money from your own account."
+          presets={[10000, 25000, 50000, 100000]}
+          note={`No fee to add money. Wallet balance: TZS ${balance.toLocaleString('en-US')}`}
         />
-        <Field
-          label="Money from"
-          value={depositSource}
-          onChangeText={setDepositSource}
-        />
-        <Field
-          label="Account or mobile number"
-          value={depositReference}
-          onChangeText={setDepositReference}
-          keyboardType="phone-pad"
-        />
+        {depositProvider !== null && amountReady && (
+          <View style={styles.depositPreview} testID="deposit-preview">
+            <View style={styles.depositPreviewCopy}>
+              <Text style={styles.depositPreviewLabel}>Wallet after this</Text>
+              <Text style={styles.depositPreviewMeta}>
+                From {depositProvider.name} · no top-up fee
+              </Text>
+            </View>
+            <Text style={styles.depositPreviewAmount}>
+              TZS {(balance + numericAmount).toLocaleString('en-US')}
+            </Text>
+          </View>
+        )}
         {depositError !== '' && (
           <Text accessibilityRole="alert" style={styles.errorMessage}>
             {depositError}
           </Text>
         )}
-        <InfoBanner
-          title="How long it takes"
-          message="Mobile money usually lands in under a minute. Bank transfers can take until the next business day."
-        />
         <PrimaryButton
-          title="Continue to review"
+          title="Continue"
           onPress={() => {
+            if (depositProviderKey === null) {
+              setDepositError('Pick which provider you are adding money from.');
+              return;
+            }
             const amount = Number(depositAmount.replace(/\D/g, '')) || 0;
             if (amount < 1000) {
               setDepositError('Enter an amount of TZS 1,000 or more.');
@@ -1253,10 +1274,6 @@ function AppContent() {
             }
             if (amount > 5_000_000) {
               setDepositError('Single top-ups are limited to TZS 5,000,000. Try a smaller amount.');
-              return;
-            }
-            if (depositReference.trim() === '') {
-              setDepositError('Tell us which account the money comes from.');
               return;
             }
             setDepositError('');
@@ -1276,7 +1293,7 @@ function AppContent() {
           rows={[
             ['Amount to add', `TZS ${amountText(depositAmount)}`],
             ['Fee', 'TZS 0'],
-            ['Coming from', `${depositSource} · ${depositReference}`],
+            ['Coming from', depositProvider?.name ?? 'Mobile wallet'],
             ['Wallet after this', `TZS ${(balance + (Number(depositAmount.replace(/\D/g, '')) || 0)).toLocaleString('en-US')}`],
           ]}
         />
@@ -1312,7 +1329,7 @@ function AppContent() {
           onPress={() =>
             addTransaction(
               'Wallet top-up',
-              depositSource,
+              depositProvider?.name ?? 'Mobile wallet',
               depositAmount,
               'deposit',
               'deposit-receipt',
@@ -2873,30 +2890,151 @@ function Field({
   );
 }
 
+/**
+ * Top-up sources offered in the app. Tiles, not a text field: the set is closed (these are the
+ * licences the app can actually settle against) and a mistyped provider in a money flow costs the
+ * user more than a tap does. `glyph` is a monogram, not the operator's logo - the app has no right to
+ * reproduce their artwork, and a letter mark reads correctly at 40px where a logo would not.
+ */
+type DepositProviderKey = 'airtel' | 'mpesa' | 'mixbyyas' | 'halopesa';
+
+const DEPOSIT_PROVIDERS: Array<{
+  key: DepositProviderKey;
+  name: string;
+  glyph: string;
+  tint: string;
+  soft: string;
+}> = [
+  { key: 'airtel', name: 'Airtel Money', glyph: 'A', tint: colors.red, soft: colors.redSoft },
+  { key: 'mpesa', name: 'M-PESA', glyph: 'M', tint: colors.green, soft: colors.greenSoft },
+  { key: 'mixbyyas', name: 'Mix by YAS', glyph: 'Y', tint: colors.blue, soft: colors.blueSoft },
+  { key: 'halopesa', name: 'HaloPesa', glyph: 'H', tint: colors.amber, soft: colors.amberSoft },
+];
+
+function ProviderPicker({
+  selected,
+  onSelect,
+}: {
+  selected: DepositProviderKey | null;
+  onSelect: (key: DepositProviderKey) => void;
+}) {
+  return (
+    <View testID="deposit-providers">
+      <Text style={styles.fieldLabel}>Money from</Text>
+      <View style={styles.providerGrid}>
+        {DEPOSIT_PROVIDERS.map(provider => {
+          const active = provider.key === selected;
+          return (
+            <Pressable
+              accessibilityLabel={provider.name}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              key={provider.key}
+              onPress={() => onSelect(provider.key)}
+              style={({ pressed }) => [
+                styles.providerTile,
+                // Tint is per-provider, so the selected state is not just a border the user has to
+                // read: the tile takes the colour of the wallet it stands for.
+                active && { backgroundColor: provider.soft, borderColor: provider.tint },
+                pressed && styles.pressed,
+              ]}
+            >
+              <View
+                style={[
+                  styles.providerGlyph,
+                  { backgroundColor: active ? provider.tint : provider.soft },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.providerGlyphText,
+                    { color: active ? colors.surface : provider.tint },
+                  ]}
+                >
+                  {provider.glyph}
+                </Text>
+              </View>
+              <Text style={[styles.providerName, active && styles.providerNameActive]}>
+                {provider.name}
+              </Text>
+              {active && (
+                <View style={[styles.providerBadge, { backgroundColor: provider.tint }]}>
+                  <Icon name="check" size={10} tone={colors.surface} />
+                </View>
+              )}
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
 function AmountField({
   value,
   onChangeText,
   note,
+  presets,
 }: {
   value: string;
   onChangeText: (value: string) => void;
   note?: string;
+  /** Quick-fill amounts. Omitted where no preset is honest (fees depend on the bill, not on us). */
+  presets?: number[];
 }) {
+  const [focused, setFocused] = useState(false);
+  // Callers keep digits-only state because every validator does `replace(/\D/g, '')`; only the display
+  // groups, so "50000" reads as "50,000". The caret is pinned to the end after each reformat, which
+  // is also what typing into an empty field wants.
+  const digits = value.replace(/\D/g, '');
+  const grouped = digits === '' ? '' : Number(digits).toLocaleString('en-US');
   return (
     <View style={styles.amountField}>
       <Text style={styles.fieldLabel}>Amount</Text>
-      <View style={styles.amountInputRow}>
+      <View style={[styles.amountInputRow, focused && styles.amountInputRowFocused]}>
         <Text style={styles.currencyMark}>TZS</Text>
         <TextInput
           accessibilityLabel="Amount in Tanzanian shillings"
           keyboardType="number-pad"
+          onBlur={() => setFocused(false)}
           onChangeText={inputValue => onChangeText(inputValue.replace(/\D/g, ''))}
+          onFocus={() => setFocused(true)}
           placeholder="0"
           placeholderTextColor={colors.muted}
+          selection={{ start: grouped.length, end: grouped.length }}
           style={styles.amountInput}
-          value={value}
+          value={grouped}
         />
       </View>
+      {focused && digits !== '' && (
+        // Spoken form: the fastest way to catch the missing zero before the review screen does.
+        <Text style={styles.amountReadout}>{grouped} shillings</Text>
+      )}
+      {presets !== undefined && presets.length > 0 && (
+        <View style={styles.amountPresets}>
+          {presets.map(preset => {
+            const active = digits === String(preset);
+            return (
+              <Pressable
+                accessibilityLabel={`TZS ${preset.toLocaleString('en-US')}`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                key={preset}
+                onPress={() => onChangeText(String(preset))}
+                style={({ pressed }) => [
+                  styles.amountPreset,
+                  active && styles.amountPresetActive,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={[styles.amountPresetText, active && styles.amountPresetTextActive]}>
+                  {preset / 1000}K
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
       <Text style={styles.helperText}>{note ?? 'Available balance: TZS 482,500'}</Text>
     </View>
   );
@@ -5068,29 +5206,167 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 12,
-    padding: 14,
+    borderRadius: 16,
     marginBottom: 18,
+    paddingHorizontal: 16,
+    paddingBottom: 16,
+    paddingTop: 14,
   },
+  // A single baseline instead of a boxed input: the rule is the field's edge, and it is what lights
+  // up on focus, so the user can see where they are typing without a second border.
   amountInputRow: {
-    flexDirection: 'row',
     alignItems: 'center',
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
-    paddingBottom: 6,
+    flexDirection: 'row',
+    gap: 10,
+    paddingBottom: 10,
   },
+  amountInputRowFocused: {
+    borderBottomWidth: 2,
+    borderColor: colors.green,
+  },
+  // Currency belongs to the value, not to a label above it: a tinted badge cannot be skimmed past
+  // the way a small "TZS" caption can.
   currencyMark: {
+    backgroundColor: colors.cream,
+    borderColor: colors.inkHairline,
+    borderRadius: 8,
+    borderWidth: 1,
     color: colors.muted,
-    fontSize: 15,
-    fontWeight: '600',
-    marginRight: 10,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    overflow: 'hidden',
+    paddingHorizontal: 8,
+    paddingVertical: 5,
   },
   amountInput: {
-    flex: 1,
-    color: colors.navy,
-    fontSize: 25,
+    color: colors.ink,
+    // Grouped digits move around if the glyphs are proportional; tabular figures keep the number
+    // still while it is being typed.
+    fontVariant: ['tabular-nums'],
+    fontSize: 34,
     fontWeight: '700',
-    paddingVertical: 3,
+    letterSpacing: -0.8,
+    paddingVertical: 2,
+  },
+  amountReadout: {
+    color: colors.muted,
+    fontSize: 11,
+    marginTop: 8,
+  },
+  amountPresets: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 14,
+  },
+  amountPreset: {
+    alignItems: 'center',
+    backgroundColor: colors.background,
+    borderColor: colors.border,
+    borderRadius: 16,
+    borderWidth: 1,
+    justifyContent: 'center',
+    minHeight: 32,
+    paddingHorizontal: 13,
+  },
+  amountPresetActive: {
+    backgroundColor: colors.greenSoft,
+    borderColor: colors.green,
+  },
+  amountPresetText: {
+    color: colors.muted,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  amountPresetTextActive: {
+    color: colors.green,
+  },
+  providerGrid: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 2,
+  },
+  providerTile: {
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 16,
+    paddingHorizontal: 4,
+    paddingVertical: 13,
+    width: '23.5%',
+  },
+  providerGlyph: {
+    alignItems: 'center',
+    borderRadius: 20,
+    height: 40,
+    justifyContent: 'center',
+    width: 40,
+  },
+  providerGlyphText: {
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  providerName: {
+    color: colors.navy,
+    fontSize: 11,
+    fontWeight: '600',
+    lineHeight: 13,
+    marginTop: 8,
+    textAlign: 'center',
+  },
+  providerNameActive: {
+    color: colors.ink,
+    fontWeight: '700',
+  },
+  providerBadge: {
+    alignItems: 'center',
+    borderRadius: 8,
+    height: 16,
+    justifyContent: 'center',
+    position: 'absolute',
+    right: 6,
+    top: 6,
+    width: 16,
+  },
+  depositNote: {
+    color: colors.muted,
+    fontSize: 11.5,
+    lineHeight: 17,
+    marginTop: 10,
+  },
+  depositPreview: {
+    alignItems: 'center',
+    backgroundColor: colors.greenSoft,
+    borderRadius: 14,
+    flexDirection: 'row',
+    gap: 10,
+    justifyContent: 'space-between',
+    marginTop: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  depositPreviewCopy: {
+    flex: 1,
+  },
+  depositPreviewLabel: {
+    color: colors.muted,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+  depositPreviewMeta: {
+    color: colors.navy,
+    fontSize: 11,
+    marginTop: 3,
+  },
+  depositPreviewAmount: {
+    color: colors.green,
+    fontSize: 16,
+    fontWeight: '800',
   },
   helperText: {
     color: colors.muted,
