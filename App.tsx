@@ -4,7 +4,6 @@ import {
   Dimensions as WindowDimensions,
   Image,
   Linking,
-  Platform,
   Pressable,
   Share,
   ScrollView,
@@ -14,6 +13,29 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import House from 'lucide-react-native/icons/house';
+import CreditCard from 'lucide-react-native/icons/credit-card';
+import MessageCircle from 'lucide-react-native/icons/message-circle';
+import User from 'lucide-react-native/icons/user';
+import Bell from 'lucide-react-native/icons/bell';
+import Eye from 'lucide-react-native/icons/eye';
+import EyeOff from 'lucide-react-native/icons/eye-off';
+import CircleArrowDown from 'lucide-react-native/icons/circle-arrow-down';
+import CircleArrowUp from 'lucide-react-native/icons/circle-arrow-up';
+import Send from 'lucide-react-native/icons/send';
+import ReceiptText from 'lucide-react-native/icons/receipt-text';
+import ShieldCheck from 'lucide-react-native/icons/shield-check';
+import LayoutGrid from 'lucide-react-native/icons/layout-grid';
+import Clock from 'lucide-react-native/icons/clock';
+import Lock from 'lucide-react-native/icons/lock';
+import SlidersHorizontal from 'lucide-react-native/icons/sliders-horizontal';
+import Check from 'lucide-react-native/icons/check';
+import ChevronRight from 'lucide-react-native/icons/chevron-right';
+import X from 'lucide-react-native/icons/x';
+import Wallet from 'lucide-react-native/icons/wallet';
+import Sparkles from 'lucide-react-native/icons/sparkles';
+import CircleQuestionMark from 'lucide-react-native/icons/circle-question-mark';
+import ScrollText from 'lucide-react-native/icons/scroll-text';
 import {
   SafeAreaProvider,
   useSafeAreaInsets,
@@ -2533,9 +2555,7 @@ function AppContent() {
         </Text>
         <SectionHeading title="Attribution" />
         <Text style={styles.bodyText}>
-          Interface icons are from Font Awesome Free 7.3.1. The font files are used under the SIL
-          Open Font License 1.1 and the icon designs under CC BY 4.0, as set out at
-          fontawesome.com/license/free.
+          Interface icons are from Lucide (lucide.dev), used under the ISC licence.
         </Text>
         <SecondaryButton title="Contact support" onPress={() => setScreen('help')} />
       </>,
@@ -3049,66 +3069,47 @@ function StepLabel({
 }
 
 /**
- * Interface icons: Font Awesome Free 7.3.1 (solid).
+ * Interface icons: Lucide (ISC licence), drawn through react-native-svg.
  *
- * The codepoints below are the published values from the Font Awesome 7.3.1 stylesheet
- * (`.fa-house{--fa:"\f015"}`), rendered through `assets/fonts/airlipa-fa7.ttf` — that file is a
- * 5 KB subset of `fa-solid-900.ttf` holding exactly the glyphs listed below, so the app does not
- * carry a 327 KB font for two dozen marks. Font Awesome's web package ships only `.woff2`, which
- * neither Android nor iOS can load, hence the vendored `.ttf`.
+ * Every icon is imported from its OWN module (`lucide-react-native/icons/house`) and never from the
+ * package barrel. The barrel re-exports roughly 1700 icon modules and Metro does not tree-shake
+ * them, so a probe build of six icons measured 5.43 MB through the barrel against 2.02 MB through
+ * deep imports. Adding an icon means adding one import line and one table entry.
  *
- * Font Awesome 7 also added icons from E000 upward, so the range is not all F000 — `sparkle`
- * (U+E2CA) is one of them.
+ * `react-native-svg` is a native module: this app now needs a real rebuild (plus `pod install` on
+ * iOS), not just a Metro reload.
  *
- * No new package is involved: `react-native-vector-icons` would add a dependency plus its own copy
- * of every font, and `@fortawesome/react-native-fontawesome` needs `react-native-svg`, a native
- * module. Vendoring one 5 KB face and naming it from JS keeps the app module-free. The native side
- * only has to *ship* the file — `UIAppFonts` in ios/AirLipa/Info.plist, a copy phase in the Xcode
- * project, and the Android asset — so a rebuild is required, not new code.
- *
- * Adding an icon means adding its codepoint here AND rerunning scripts/make-icon-font.py, which
- * reads this table and rebuilds the subset. Skip the second step and the character renders as an
- * empty box; `tests` catch that by reading the font's cmap.
+ * Lucide writes its own name into the rendered SVG (`className="lucide lucide-house"`), which is how
+ * the tests assert that the RIGHT icon is on screen rather than merely some icon.
  */
-export const ICON_GLYPHS: Record<string, string> = {
-  home: '\uF015', // U+F015
-  card: '\uF09D', // U+F09D
-  chat: '\uF4AD', // U+F4AD
-  user: '\uF007', // U+F007
-  bell: '\uF0F3', // U+F0F3
-  eye: '\uF06E', // U+F06E
-  eyeOff: '\uF070', // U+F070
-  deposit: '\uF0AB', // U+F0AB
-  withdraw: '\uF0AA', // U+F0AA
-  send: '\uF1D8', // U+F1D8
-  receipt: '\uF571', // U+F571
-  shield: '\uF3ED', // U+F3ED
-  grid: '\uF009', // U+F009
-  clock: '\uF017', // U+F017
-  lock: '\uF023', // U+F023
-  sliders: '\uF1DE', // U+F1DE
-  check: '\uF00C', // U+F00C
-  chevron: '\uF054', // U+F054
-  close: '\uF00D', // U+F00D
-  wallet: '\uF555', // U+F555
-  sparkle: '\uE2CA', // U+E2CA  fa-wand-magic-sparkles
-  help: '\uF059', // U+F059  fa-circle-question
-  terms: '\uF56C', // U+F56C  fa-file-contract
+export const ICONS: Record<string, typeof House> = {
+  home: House,
+  card: CreditCard,
+  chat: MessageCircle,
+  user: User,
+  bell: Bell,
+  eye: Eye,
+  eyeOff: EyeOff,
+  deposit: CircleArrowDown,
+  withdraw: CircleArrowUp,
+  send: Send,
+  receipt: ReceiptText,
+  shield: ShieldCheck,
+  grid: LayoutGrid,
+  clock: Clock,
+  lock: Lock,
+  sliders: SlidersHorizontal,
+  check: Check,
+  chevron: ChevronRight,
+  close: X,
+  wallet: Wallet,
+  sparkle: Sparkles,
+  help: CircleQuestionMark,
+  terms: ScrollText,
 };
 
-/**
- * CoreText resolves a font by its name table; Android resolves it by the asset file name. The
- * subset's name table was rewritten to `AirlipaFA7` so it cannot collide with a Font Awesome
- * installed elsewhere on the device, and the Android asset is `airlipa-fa7.ttf`.
- */
-const ICON_FONT = Platform.select({
-  ios: 'AirlipaFA7',
-  android: 'airlipa-fa7',
-  default: 'airlipa-fa7',
-});
-
-/** Which of the old placeholder characters map onto an icon. Letters stay letters: they are
- * monograms (Asha, TANESCO), not icons, and drawing them as icons would misrepresent them. */
+/** Which of the old placeholder characters map onto an icon. Letters stay letters when they are
+ * monograms (Asha, Juma): rendering a person's initial as a pictogram would misrepresent it. */
 const GLYPH_ICONS: Record<string, string> = {
   '♧': 'bell',
   '▤': 'card',
@@ -3143,30 +3144,26 @@ function Icon({
   tone?: string;
   style?: object;
 }) {
-  const glyph = ICON_GLYPHS[name];
-  if (!glyph) {
-    // Never draw a box: a missing glyph is a bug in the table, and a visible gap reads as such.
+  const Glyph = ICONS[name];
+  if (!Glyph) {
+    // A name with no icon is a bug in the table. Render nothing rather than a wrong pictogram, and
+    // say so in development: the empty chip is easy to spot in review.
+    if (__DEV__) {
+      console.warn('no Lucide icon mapped for "' + name + '"');
+    }
     return null;
   }
   return (
-    <Text
+    <Glyph
       testID="icon"
-      allowFontScaling={false}
-      style={[
-        styles.icon,
-        // A square box: the mark occupies the footprint the drawn version had, so the rows around
-        // it keep their height instead of following the font's own line box.
-        {
-          color: tone,
-          fontFamily: ICON_FONT,
-          fontSize: size,
-          lineHeight: Math.round(size * 1.2),
-          width: size,
-        },
-        style,
-      ]}>
-      {glyph}
-    </Text>
+      accessibilityElementsHidden
+      size={size}
+      color={tone}
+      // Lucide draws 2px on a 24px grid; at tab and row sizes that reads heavy next to this app's
+      // type, so one weight is chosen here and every icon inherits it.
+      strokeWidth={1.75}
+      style={style}
+    />
   );
 }
 
@@ -6220,11 +6217,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   // --- Icons ---
-  icon: {
-    includeFontPadding: false,
-    textAlign: 'center',
-    textAlignVertical: 'center',
-  },
+
 
   // --- Spending chart ---
   chartCard: {

@@ -76,9 +76,5 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
-	<key>UIAppFonts</key>
-	<array>
-		<string>airlipa-fa7.ttf</string>
-	</array>
 </dict>
 </plist>

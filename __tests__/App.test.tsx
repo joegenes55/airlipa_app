@@ -7,7 +7,7 @@ import path from 'path';
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import { Image, Linking, Text } from 'react-native';
-import App, { ICON_GLYPHS } from '../App';
+import App, { ICONS } from '../App';
 
 jest.mock('react-native-safe-area-context', () =>
   require('react-native-safe-area-context/jest/mock').default,
@@ -718,142 +718,70 @@ test('the dashboard tile opens protected payments and never says escrow', async 
   expect(containsText(renderer, 'Protected payments')).toBe(true);
 });
 
-test('dashboard marks are Font Awesome glyphs, not placeholder characters', async () => {
+test('dashboard marks are Lucide icons, not placeholder characters', async () => {
   const renderer = await renderApp();
   await login(renderer);
-  const icons = renderer.root.findAll(node => node.props.testID === 'icon');
-  expect(icons.length).toBeGreaterThan(8);
-  icons.forEach(node => {
-    expect(typeof node.props.children).toBe('string');
-    // Font Awesome keeps its icons in the Private Use Area: E000-F8FF.
-    expect(node.props.children.codePointAt(0)).toBeGreaterThanOrEqual(0xe000);
-    expect(node.props.children.codePointAt(0)).toBeLessThanOrEqual(0xf8ff);
-    expect(node.props.style).toEqual(
-      expect.arrayContaining([expect.objectContaining({ fontFamily: expect.any(String) })]),
-    );
+  // Lucide renders through react-native-svg; the root of each mark is the SVG view.
+  const marks = renderer.root.findAll(node => node.type === 'RNSVGSvgView');
+  expect(marks.length).toBeGreaterThan(8);
+  marks.forEach(node => {
+    // Lucide labels its own output, so a mark can be identified rather than merely counted.
+    expect(node.props.className).toContain('lucide');
+    expect(node.props.fill).toBe('none');
+    expect(typeof node.props.stroke).toBe('string');
   });
   const placeholders = renderer.root
     .findAllByType(Text)
     .map(node => node.props.children)
-    .filter(
-      child => typeof child === 'string' && '▤◫☺⌂◉◎♧▦⊞◷▣⚙◇↗'.includes(child),
-    );
+    .filter(child => typeof child === 'string' && '\u2524\u25EB\u263A\u2302\u25CE\u25C7\u2667\u25A6\u229E\u25A3\u2699\u25F7\u2627?'.includes(child));
   expect(placeholders).toEqual([]);
 });
 
-test('every icon the app names exists in the bundled font subset', () => {
-  const source = fs.readFileSync(
-    require.resolve('../App.tsx'),
-    'utf8',
-  );
-  const named = new Set<string>();
+test('every icon name the app uses resolves to a Lucide component', () => {
+  const names = Object.keys(ICONS);
+  expect(names.length).toBeGreaterThan(15);
+  names.forEach(name => {
+    expect(ICONS[name]).toBeTruthy();
+  });
+  const source = fs.readFileSync(require.resolve('../App.tsx'), 'utf8');
+  const referenced = new Set<string>();
   for (const match of source.matchAll(/<Icon[^>]*name="([^"]+)"/g)) {
-    named.add(match[1]);
+    referenced.add(match[1]);
   }
-  // Names that reach Icon through a map or a ternary: the string literals they can resolve to.
-  for (const match of source.matchAll(/'(home|card|chat|user|bell|eye|eyeOff|deposit|withdraw|send|receipt|shield|grid|clock|lock|sliders|check|chevron|close|wallet)'/g)) {
-    named.add(match[1]);
+  for (const match of source.matchAll(/icon: '([a-zA-Z]+)'|'([a-zA-Z]+)': '[a-z]+' \u2014/g)) {
+    referenced.add(match[1]);
   }
-  expect(named.size).toBeGreaterThan(10);
-  const missing = [...named].filter(name => !ICON_GLYPHS[name]);
-  // A named icon with no glyph in the subset renders as an empty box on device.
-  expect(missing).toEqual([]);
+  // Names arriving through GLYPH_ICONS and the tab/row tables.
+  for (const match of source.matchAll(/'(home|card|chat|user|bell|eye|eyeOff|deposit|withdraw|send|receipt|shield|grid|clock|lock|sliders|check|chevron|close|wallet|sparkle|help|terms)'/g)) {
+    referenced.add(match[1]);
+  }
+  const unmapped = [...referenced].filter(name => !ICONS[name]);
+  expect(unmapped).toEqual([]);
 });
 
-/**
- * Read the codepoints a TrueType font maps, straight from its cmap table.
- * Format 4 (segment mapping into the BMP) is what a subset of Font Awesome's Private Use Area
- * glyphs produces; format 12 is handled too in case the subsetter is rerun on a wider range.
- */
-function mappedCodepoints(buffer: Buffer): number[] {
-  const numTables = buffer.readUInt16BE(4);
-  let cmap = 0;
-  for (let i = 0; i < numTables; i++) {
-    const record = 12 + 16 * i;
-    if (buffer.toString('latin1', record, record + 4) === 'cmap') {
-      cmap = buffer.readUInt32BE(record + 8);
-    }
-  }
-  expect(cmap).toBeGreaterThan(0);
-  const subtables = buffer.readUInt16BE(cmap + 2);
-  const found: number[] = [];
-  for (let i = 0; i < subtables; i++) {
-    const offset = cmap + buffer.readUInt32BE(cmap + 4 + 8 * i + 4);
-    const format = buffer.readUInt16BE(offset);
-    if (format === 4) {
-      const segX2 = buffer.readUInt16BE(offset + 6);
-      const segments = segX2 / 2;
-      for (let s = 0; s < segments; s++) {
-        const end = buffer.readUInt16BE(offset + 14 + 2 * s);
-        const start = buffer.readUInt16BE(offset + 16 + segX2 + 2 * s);
-        const delta = buffer.readInt16BE(offset + 16 + 2 * segX2 + 2 * s);
-        const range = buffer.readUInt16BE(offset + 16 + 3 * segX2 + 2 * s);
-        if (range !== 0) {
-          continue; // idRangeOffset submapping: not produced by our subset
-        }
-        for (let c = start; c <= Math.min(end, 0xffff) && c !== 0xffff; c++) {
-          if ((c + delta) % 0x10000) {
-            found.push(c);
-          }
-        }
-      }
-    } else if (format === 12) {
-      const groups = buffer.readUInt32BE(offset + 12);
-      for (let g = 0; g < groups; g++) {
-        const base = offset + 16 + 12 * g;
-        const start = buffer.readUInt32BE(base);
-        const end = buffer.readUInt32BE(base + 4);
-        for (let c = start; c <= end; c++) {
-          found.push(c);
-        }
-      }
-    }
-  }
-  return found;
-}
-
-test('every mapped icon is present in the bundled font subset', () => {
-  const font = fs.readFileSync(path.join(__dirname, '..', 'assets', 'fonts', 'airlipa-fa7.ttf'));
-  const supported = new Set(mappedCodepoints(font));
-  const used = Object.values(ICON_GLYPHS).map(glyph => glyph.codePointAt(0) as number);
-  expect(used.length).toBeGreaterThan(10);
-  // A codepoint missing from the font renders as a box on device, and nothing in JS warns about it.
-  expect(used.filter(cp => !supported.has(cp))).toEqual([]);
-  // Font Awesome icons live in the Private Use Area, never in reachable text. The 7.x set runs
-  // from E000 up, so a lower bound of F000 would reject the newer additions.
-  used.forEach(cp => {
-    expect(cp).toBeGreaterThanOrEqual(0xe000);
-    expect(cp).toBeLessThanOrEqual(0xf8ff);
+test('icons are imported per module, never from the Lucide barrel', () => {
+  const source = fs.readFileSync(require.resolve('../App.tsx'), 'utf8');
+  // The barrel re-exports ~1700 icon modules and Metro does not tree-shake them: a probe build was
+  // 5.43 MB through the barrel against 2.02 MB with deep imports. This assertion is the difference.
+  expect(source).not.toMatch(/from 'lucide-react-native'/);
+  const imports = [...source.matchAll(/from 'lucide-react-native\/icons\/([a-z0-9-]+)'/g)].map(m => m[1]);
+  expect(imports.length).toBeGreaterThan(15);
+  expect(new Set(imports).size).toBe(imports.length);
+  imports.forEach(module => {
+    expect(fs.existsSync(path.join(__dirname, '..', 'node_modules', 'lucide-react-native', 'dist', 'esm', 'icons', module + '.mjs'))).toBe(true);
   });
 });
 
-test('the icon font is registered for both platforms', () => {
+test('the icon library is declared and the abandoned font is gone', () => {
   const repo = path.join(__dirname, '..');
-  const subset = path.join(repo, 'assets', 'fonts', 'airlipa-fa7.ttf');
-  expect(fs.existsSync(subset)).toBe(true);
-  // Android resolves fontFamily by asset file name.
-  expect(
-    fs.existsSync(path.join(repo, 'android', 'app', 'src', 'main', 'assets', 'fonts', 'airlipa-fa7.ttf')),
-  ).toBe(true);
-  // iOS: CoreText only sees a font the app bundle actually carries, so it needs the Info.plist
-  // declaration AND a copy phase. A plist entry without the build-file reference is silent.
-  const plist = fs.readFileSync(path.join(repo, 'ios', 'AirLipa', 'Info.plist'), 'utf8');
-  expect(plist).toContain('UIAppFonts');
-  expect(plist).toContain('airlipa-fa7.ttf');
-  const pbx = fs.readFileSync(
-    path.join(repo, 'ios', 'AirLipa.xcodeproj', 'project.pbxproj'),
-    'utf8',
-  );
-  expect(pbx).toContain('airlipa-fa7.ttf */ = {isa = PBXFileReference');
-  const resources = pbx.slice(
-    pbx.indexOf('Begin PBXResourcesBuildPhase'),
-    pbx.indexOf('End PBXResourcesBuildPhase'),
-  );
-  expect(resources).toMatch(/airlipa-fa7\.ttf in Resources/);
-  // A subset, not the whole family: the full solid font is ~327 KB.
-  expect(fs.statSync(subset).size).toBeLessThan(20_000);
-  // The Android asset is a copy of the master, so the two must not drift apart.
-  expect(
-    fs.readFileSync(path.join(repo, 'android', 'app', 'src', 'main', 'assets', 'fonts', 'airlipa-fa7.ttf')),
-  ).toEqual(fs.readFileSync(subset));
+  const pkg = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8'));
+  expect(pkg.dependencies['lucide-react-native']).toBeDefined();
+  // react-native-svg is lucide-react-native's peer, and a native module: without it the app throws
+  // at require time rather than falling back to anything.
+  expect(pkg.dependencies['react-native-svg']).toBeDefined();
+  // Nothing Font Awesome-shaped may survive the swap.
+  expect(fs.existsSync(path.join(repo, 'assets', 'fonts'))).toBe(false);
+  expect(fs.existsSync(path.join(repo, 'android', 'app', 'src', 'main', 'assets', 'fonts'))).toBe(false);
+  expect(fs.readFileSync(path.join(repo, 'ios', 'AirLipa', 'Info.plist'), 'utf8')).not.toContain('UIAppFonts');
+  expect(fs.readFileSync(path.join(repo, 'ios', 'AirLipa.xcodeproj', 'project.pbxproj'), 'utf8')).not.toContain('airlipa-fa7');
 });
