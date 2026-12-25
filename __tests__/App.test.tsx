@@ -576,19 +576,38 @@ test('protected payments keep the dominant slot on the dashboard', async () => {
 // Spending chart + grouped activity (dashboard pass 2).
 // ---------------------------------------------------------------------------
 
-test('the spending chart plots the days that actually have spending', async () => {
+test('the spending line plots the days that actually have spending', async () => {
   const renderer = await renderApp();
   await login(renderer);
   expect(containsText(renderer, 'SPENDING')).toBe(true);
   // Seeds: 20,000 bill + 75,000 sent + 80,000 withdrawal.
   expect(containsText(renderer, 'TZS 175,000')).toBe(true);
   expect(containsText(renderer, '3 payments out')).toBe(true);
-  // Day columns: today carries 20,000 + 75,000, yesterday 80,000.
-  expect(containsText(renderer, '95k')).toBe(true);
-  expect(containsText(renderer, '80k')).toBe(true);
+  // Time axis gets one labelled point per recorded day, busiest day called out.
+  expect(containsText(renderer, 'Today')).toBe(true);
+  expect(containsText(renderer, 'Yesterday')).toBe(true);
+  expect(containsText(renderer, 'TZS 95k')).toBe(true);
+  // Today is 95,000 against yesterday's 80,000: the movement is stated, not decorated.
+  expect(containsText(renderer, '19% vs yesterday')).toBe(true);
+  // Value axis: the peak, its midpoint and zero.
+  expect(containsText(renderer, '48k')).toBe(true);
   // The legend is share of outflow, rounded.
   expect(containsText(renderer, 'Withdrawn 46%')).toBe(true);
   expect(containsText(renderer, 'Sent 43%')).toBe(true);
+});
+
+test('tapping a point reads that day back and can be cleared', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Spending on Yesterday: TZS 80,000');
+  expect(containsText(renderer, 'YESTERDAY')).toBe(true);
+  expect(containsText(renderer, 'TZS 80,000')).toBe(true);
+  expect(containsText(renderer, '1 payment on this day')).toBe(true);
+  expect(hasButton(renderer, 'All days')).toBe(true);
+  await pressButton(renderer, 'All days');
+  // Back to the aggregate, not stuck on the selected day.
+  expect(containsText(renderer, 'TZS 175,000')).toBe(true);
+  expect(hasButton(renderer, 'All days')).toBe(false);
 });
 
 test('the dashboard no longer offers the saved-provider panel', async () => {
@@ -626,4 +645,57 @@ test('a payment made now joins today instead of inventing a period', async () =>
   expect(containsText(renderer, 'TZS 250,000')).toBe(true);
   expect(containsText(renderer, '170k')).toBe(true);
   expect(containsText(renderer, '4 payments out')).toBe(true);
+});
+
+/** Reads one numeric style entry off a rendered host node, through RN's style arrays. */
+function styleValue(node: any, key: string): unknown {
+  const entries: any[] = ([] as any[]).concat(node.props.style ?? []);
+  for (const entry of entries) {
+    if (entry && typeof entry === 'object' && entry[key] !== undefined) {
+      return entry[key];
+    }
+  }
+  return undefined;
+}
+
+test('the spending line is drawn from the plotted values', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+
+  // The curve is a chain of short rotated bars: a flat stack of Views would mean no line at all.
+  const segments = renderer.root.findAll(
+    node =>
+      typeof node.props.testID === 'string' &&
+      (node.props.testID as string).startsWith('chart-segment-'),
+  );
+  expect(segments.length).toBeGreaterThan(4);
+  segments.forEach(segment => {
+    const width = styleValue(segment, 'width');
+    const transform = styleValue(segment, 'transform') as
+      | Array<{ rotate?: string }>
+      | undefined;
+    expect(typeof width).toBe('number');
+    expect(width as number).toBeGreaterThan(0);
+    expect(Array.isArray(transform)).toBe(true);
+    expect(typeof transform?.[0]?.rotate).toBe('string');
+  });
+
+  // The fill sits under the line, and each day keeps its own point.
+  const slabs = renderer.root.findAll(
+    node =>
+      typeof node.props.testID === 'string' &&
+      (node.props.testID as string).startsWith('chart-area-'),
+  );
+  expect(slabs.length).toBeGreaterThan(4);
+
+  const today = renderer.root.findAll(
+    node => node.props.testID === 'chart-point-Today',
+  )[0];
+  const yesterday = renderer.root.findAll(
+    node => node.props.testID === 'chart-point-Yesterday',
+  )[0];
+  // 95,000 on the y-axis must sit higher on screen than 80,000.
+  expect(styleValue(today, 'top') as number).toBeLessThan(
+    styleValue(yesterday, 'top') as number,
+  );
 });

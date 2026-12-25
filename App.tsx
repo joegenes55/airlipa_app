@@ -1,5 +1,7 @@
 import React, { ReactNode, useEffect, useMemo, useState } from 'react';
 import {
+  // `Dimensions` is already the name of an engine type, so the RN module comes in aliased.
+  Dimensions as WindowDimensions,
   Image,
   Linking,
   Pressable,
@@ -113,6 +115,11 @@ type Transaction = {
   kind: 'sent' | 'received' | 'bill' | 'withdrawal' | 'deposit';
   status: string;
   date: string;
+  /**
+   * ISO instant the entry was recorded. `date` is what the list shows; it cannot be trusted to
+   * place a point on a time axis, because 'Just now' is still 'Just now' at midnight.
+   */
+  at?: string;
 };
 
 const colors = {
@@ -356,6 +363,7 @@ function AppContent() {
       kind,
       status: 'Completed',
       date: 'Just now',
+      at: new Date().toISOString(),
     };
     setTransactions(current => [item, ...current]);
     if (kind === 'sent' || kind === 'bill' || kind === 'withdrawal') {
@@ -3060,18 +3068,44 @@ function FeatureRow({
   );
 }
 
-const CHART_PLOT_HEIGHT = 96;
+const PLOT_HEIGHT = 128;
+const AXIS_HEIGHT = 24;
+const LINE_WIDTH = 2.5;
+const AREA_SLABS = 26;
+const CURVE_SAMPLES = 12;
 
 /**
  * The day an entry belongs to. Fresh entries carry the label 'Just now', which is right next to a
  * timestamp and wrong on an axis: it would stand as its own period beside 'Today'.
  */
-function dayLabel(date: string) {
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** Midnight, so the comparison counts calendar days rather than 24-hour periods. */
+function startOfDay(value: Date) {
+  return new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+}
+
+function dayLabel(date: string, at?: string) {
+  if (at) {
+    const when = new Date(at);
+    if (!Number.isNaN(when.getTime())) {
+      // After midnight a 'Just now' entry is yesterday's point. The label follows the clock, not
+      // the string that was written when the payment was made.
+      const daysAgo = Math.round((startOfDay(new Date()) - startOfDay(when)) / 86_400_000);
+      if (daysAgo === 0) {
+        return 'Today';
+      }
+      if (daysAgo === 1) {
+        return 'Yesterday';
+      }
+      return `${when.getDate()} ${MONTH_SHORT[when.getMonth()]}`;
+    }
+  }
   const head = date.split(',')[0].trim();
   return /^just now$/i.test(head) ? 'Today' : head;
 }
 
-/** Compact axis label: 75,000 -> 75k. Full figures stay in the legend and the rows. */
+/** Compact tick label: 47500 -> 48k. Full figures stay in the callout, the readout and the rows. */
 function shortAmount(value: number) {
   if (value >= 1_000_000) {
     return `${(value / 1_000_000).toFixed(value % 1_000_000 === 0 ? 0 : 1)}M`;
@@ -3079,15 +3113,78 @@ function shortAmount(value: number) {
   return value >= 1000 ? `${Math.round(value / 1000)}k` : String(value);
 }
 
+/** One Catmull-Rom segment at parameter t. */
+function rom(p0: number, p1: number, p2: number, p3: number, t: number) {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (
+    0.5 *
+    (2 * p1 +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+  );
+}
+
 /**
- * Outgoing money per day, plotted from the transaction list.
+ * Samples a smooth path through the plotted points.
  *
- * React Native core has no chart primitive and react-native-svg is a native module this pilot does
- * not carry, so the columns are Views sized from the data. That is deliberate: a chart that invents
- * periods the ledger has never seen would be worse than no chart, so only days that actually have
- * spending get a column.
+ * A charting library draws a curve by evaluating many short segments, so that is what happens here:
+ * the real points stay the only inputs, and everything between them is interpolation of those
+ * values, never invented data. Endpoints are duplicated so the curve starts and ends exactly on the
+ * first and last recorded day.
+ */
+function curveSamples(
+  points: Array<{ x: number; y: number }>,
+  perSpan: number,
+): Array<{ x: number; y: number }> {
+  if (points.length <= 1) {
+    return points.slice();
+  }
+  if (points.length === 2) {
+    return Array.from({ length: perSpan + 1 }, (_, index) => {
+      const t = index / perSpan;
+      return {
+        x: points[0].x + t * (points[1].x - points[0].x),
+        y: points[0].y + t * (points[1].y - points[0].y),
+      };
+    });
+  }
+  const path = [points[0], ...points, points[points.length - 1]];
+  const curve: Array<{ x: number; y: number }> = [];
+  for (let index = 1; index < path.length - 2; index += 1) {
+    const p0 = path[index - 1];
+    const p1 = path[index];
+    const p2 = path[index + 1];
+    const p3 = path[index + 2];
+    for (let step = 0; step < perSpan; step += 1) {
+      const t = step / perSpan;
+      curve.push({
+        x: rom(p0.x, p1.x, p2.x, p3.x, t),
+        y: rom(p0.y, p1.y, p2.y, p3.y, t),
+      });
+    }
+  }
+  curve.push(points[points.length - 1]);
+  return curve;
+}
+
+/**
+ * Outgoing money per recorded day, drawn as a line.
+ *
+ * react-native-svg would make this easy, but it is a native module and this pilot has stayed
+ * native-free, so the line is built the way RN allows: one rotated View per segment (length and
+ * angle from the two endpoints, rotated about its own centre) over a filled area made of narrow
+ * slabs. Everything is derived from the transaction list — days with no recorded spending are not
+ * invented, and the axis carries real values rather than decoration.
+ *
+ * The plot is measured with onLayout so the geometry matches the device. The initial width comes
+ * from the window dimensions so the first paint is already correct rather than collapsed.
  */
 function SpendingChart({ transactions }: { transactions: Transaction[] }) {
+  const [plotWidth, setPlotWidth] = useState(0);
+  const [picked, setPicked] = useState<number | null>(null);
+
   const outgoing = transactions.filter(item =>
     ['sent', 'bill', 'withdrawal'].includes(item.kind),
   );
@@ -3098,7 +3195,7 @@ function SpendingChart({ transactions }: { transactions: Transaction[] }) {
 
   const buckets: Array<[string, number]> = [];
   outgoing.forEach(item => {
-    const day = dayLabel(item.date);
+    const day = dayLabel(item.date, item.at);
     const at = buckets.findIndex(([label]) => label === day);
     if (at === -1) {
       buckets.push([day, item.amount]);
@@ -3106,9 +3203,87 @@ function SpendingChart({ transactions }: { transactions: Transaction[] }) {
       buckets[at] = [day, buckets[at][1] + item.amount];
     }
   });
-  // The list is newest-first; a chart reads left to right, oldest to newest.
-  const series = buckets.slice(0, 5).reverse();
+  // The list is newest-first; a time axis reads left to right, oldest to newest.
+  const series = buckets.slice(0, 6).reverse();
   const peak = Math.max(1, ...series.map(([, value]) => value));
+
+  const innerWidth =
+    plotWidth > 0
+      ? plotWidth
+      : Math.max(220, WindowDimensions.get('window').width - 84);
+  const padLeft = 30;
+  const padRight = 8;
+  const padTop = 26;
+  const padBottom = 6;
+  const lineSpan = PLOT_HEIGHT - padTop - padBottom;
+  const span = innerWidth - padLeft - padRight;
+  const count = series.length;
+
+  const pointAt = (index: number) => {
+    const [day, value] = series[index];
+    const x = count === 1 ? padLeft + span / 2 : padLeft + (index * span) / (count - 1);
+    return { day, value, x, y: padTop + lineSpan - (value / peak) * lineSpan };
+  };
+  const points = series.map((_, index) => pointAt(index));
+
+  const curve = curveSamples(points, CURVE_SAMPLES);
+  const segments = curve.slice(0, -1).map((point, index) => {
+    const next = curve[index + 1];
+    const dx = next.x - point.x;
+    const dy = next.y - point.y;
+    const length = Math.sqrt(dx * dx + dy * dy);
+    return {
+      key: index,
+      left: (point.x + next.x) / 2 - length / 2,
+      top: (point.y + next.y) / 2 - LINE_WIDTH / 2,
+      length,
+      angle: (Math.atan2(dy, dx) * 180) / Math.PI,
+    };
+  });
+
+  // y of the curve at an arbitrary x, so the fill hugs the line rather than the chords.
+  const yAtX = (atX: number) => {
+    if (curve.length <= 1) {
+      return curve.length ? curve[0].y : padTop + lineSpan;
+    }
+    for (let index = 0; index < curve.length - 1; index += 1) {
+      const a = curve[index];
+      const b = curve[index + 1];
+      if (atX <= a.x) {
+        return a.y;
+      }
+      if (atX >= a.x && atX <= b.x) {
+        const t = (atX - a.x) / (b.x - a.x || 1);
+        return a.y + t * (b.y - a.y);
+      }
+    }
+    return curve[curve.length - 1].y;
+  };
+  const slabWidth = span / AREA_SLABS;
+  const area = Array.from({ length: AREA_SLABS }, (_, index) => {
+    const atX = padLeft + (index + 0.5) * slabWidth;
+    const y = yAtX(atX);
+    return {
+      key: index,
+      left: padLeft + index * slabWidth,
+      top: y,
+      height: Math.max(0, PLOT_HEIGHT - padBottom - y),
+    };
+  });
+
+  const ticks = [peak, peak / 2, 0];
+  // Movement against the previous recorded day. Only stated when both days carry a real amount.
+  const latest = points[count - 1];
+  const prior = count > 1 ? points[count - 2] : null;
+  const delta =
+    prior && prior.value > 0
+      ? Math.round(((latest.value - prior.value) / prior.value) * 100)
+      : null;
+  const busiest = points.reduce(
+    (best, point, index) => (point.value > points[best].value ? index : best),
+    0,
+  );
+  const chosen = picked === null ? null : points[picked];
 
   const categories: Array<[string, string]> = [
     ['Sent', 'sent'],
@@ -3134,51 +3309,169 @@ function SpendingChart({ transactions }: { transactions: Transaction[] }) {
     <View style={styles.chartCard}>
       <View style={styles.chartHead}>
         <View style={styles.chartHeadText}>
-          <Text style={styles.chartKicker}>SPENDING</Text>
-          <Text style={styles.chartTotal}>TZS {totalOut.toLocaleString('en-US')}</Text>
+          <Text style={styles.chartKicker}>
+            {chosen === null ? 'SPENDING' : chosen.day.toUpperCase()}
+          </Text>
+          <Text style={styles.chartTotal}>
+            TZS {(chosen === null ? totalOut : chosen.value).toLocaleString('en-US')}
+          </Text>
           <Text style={styles.chartSub}>
-            {outgoing.length} payment{outgoing.length === 1 ? '' : 's'} out ·{' '}
-            {transactions.length} recorded
+            {chosen === null
+              ? `${outgoing.length} payment${outgoing.length === 1 ? '' : 's'} out · last ${
+                  count
+                } recorded day${count === 1 ? '' : 's'}`
+              : `${outgoing.filter(item => dayLabel(item.date, item.at) === chosen.day).length} payment${
+                  outgoing.filter(item => dayLabel(item.date, item.at) === chosen.day).length === 1
+                    ? ''
+                    : 's'
+                } on this day`}
           </Text>
         </View>
-        <View style={styles.chartInPill}>
-          <Text style={styles.chartInGlyph}>↓</Text>
-          <Text style={styles.chartInText}>TZS {shortAmount(totalIn)} in</Text>
+        <View style={styles.chartHeadSide}>
+          {delta !== null && chosen === null && (
+            <View
+              style={[
+                styles.chartDelta,
+                delta <= 0 ? styles.chartDeltaDown : styles.chartDeltaUp,
+              ]}>
+              <Text
+                style={[
+                  styles.chartDeltaText,
+                  delta <= 0 ? styles.chartDeltaTextDown : styles.chartDeltaTextUp,
+                ]}>
+                {delta <= 0 ? '↓' : '↑'} {Math.abs(delta)}% vs {prior?.day.toLowerCase()}
+              </Text>
+            </View>
+          )}
+          <View style={styles.chartInPill}>
+            <Text style={styles.chartInGlyph}>↓</Text>
+            <Text style={styles.chartInText}>TZS {shortAmount(totalIn)} in</Text>
+          </View>
+          {chosen !== null && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="All days"
+              onPress={() => setPicked(null)}
+              style={({ pressed }) => [styles.chartReset, pressed && styles.pressed]}>
+              <Text style={styles.chartResetText}>ALL DAYS</Text>
+            </Pressable>
+          )}
         </View>
       </View>
 
       {totalOut === 0 ? (
         <Text style={styles.chartEmpty}>
-          Nothing has left the wallet yet. The chart fills in as you pay.
+          Nothing has left the wallet yet. The line starts as you pay.
         </Text>
       ) : (
         <>
-          <View style={[styles.chartPlot, { height: CHART_PLOT_HEIGHT }]}>
-            <View style={styles.chartGridTop} />
-            <View style={styles.chartGridMid} />
-            {series.map(([day, value]) => (
+          <View
+            style={[styles.chartPlot, { height: PLOT_HEIGHT + AXIS_HEIGHT }]}
+            onLayout={event => setPlotWidth(event.nativeEvent.layout.width)}>
+            {ticks.map((tick, index) => (
               <View
-                key={day}
-                style={styles.chartColumn}
-                accessibilityLabel={`Spending on ${day}: TZS ${value.toLocaleString(
-                  'en-US',
-                )}`}>
-                <Text style={styles.chartColumnValue}>{shortAmount(value)}</Text>
+                key={tick}
+                pointerEvents="none"
+                style={[
+                  styles.chartTick,
+                  { top: padTop + lineSpan - (tick / peak) * lineSpan },
+                  index === ticks.length - 1 && styles.chartTickBase,
+                ]}>
+                <Text style={styles.chartTickText}>{shortAmount(Math.round(tick))}</Text>
                 <View
                   style={[
-                    styles.chartBar,
+                    styles.chartTickLine,
+                    index === ticks.length - 1 && styles.chartTickLineBase,
+                  ]}
+                />
+              </View>
+            ))}
+
+            <View pointerEvents="none" style={styles.chartLayer}>
+              {area.map(slab => (
+                <View
+                  key={slab.key}
+                  testID={`chart-area-${slab.key}`}
+                  style={[
+                    styles.chartAreaSlab,
+                    { left: slab.left, top: slab.top, height: slab.height, width: slabWidth + 1 },
+                  ]}>
+                  <View style={styles.chartAreaDepth} />
+                </View>
+              ))}
+            </View>
+
+            <View pointerEvents="none" style={styles.chartLayer}>
+              {segments.map(segment => (
+                <View
+                  key={segment.key}
+                  testID={`chart-segment-${segment.key}`}
+                  style={[
+                    styles.chartSegment,
                     {
-                      height: Math.max(
-                        10,
-                        Math.round((value / peak) * (CHART_PLOT_HEIGHT - 44)),
-                      ),
+                      left: segment.left,
+                      top: segment.top,
+                      width: segment.length,
+                      transform: [{ rotate: `${segment.angle}deg` }],
                     },
                   ]}
                 />
-                <Text style={styles.chartColumnLabel}>{day}</Text>
+              ))}
+            </View>
+
+            {picked === null && (
+              <View
+                pointerEvents="none"
+                style={[
+                  styles.chartCallout,
+                  {
+                    left: Math.min(
+                      Math.max(points[busiest].x - 34, padLeft - 22),
+                      innerWidth - 78,
+                    ),
+                    top: points[busiest].y - 24,
+                  },
+                ]}>
+                <Text style={styles.chartCalloutText}>
+                  TZS {shortAmount(points[busiest].value)}
+                </Text>
               </View>
+            )}
+
+            {points.map((point, index) => (
+              <Pressable
+                key={point.day}
+                accessibilityRole="button"
+                accessibilityLabel={`Spending on ${point.day}: TZS ${point.value.toLocaleString(
+                  'en-US',
+                )}`}
+                onPress={() => setPicked(current => (current === index ? null : index))}
+                hitSlop={8}
+                testID={`chart-point-${point.day}`}
+                style={[styles.chartDotHit, { left: point.x - 12, top: point.y - 12 }]}>
+                <View
+                  style={[
+                    styles.chartDot,
+                    picked === index && styles.chartDotActive,
+                    index === busiest && picked === null && styles.chartDotPeak,
+                  ]}
+                />
+              </Pressable>
+            ))}
+
+            {points.map(point => (
+              <Text
+                key={`${point.day}-axis`}
+                pointerEvents="none"
+                style={[
+                  styles.chartAxisLabel,
+                  { left: Math.min(Math.max(point.x - 26, 0), innerWidth - 52) },
+                ]}>
+                {point.day}
+              </Text>
             ))}
           </View>
+
           <View style={styles.chartLegend}>
             {legend.map(([label, value, tint]) => (
               <View key={label} style={styles.legendItem}>
@@ -3205,7 +3498,7 @@ function ActivityCard({
 }) {
   const groups: Array<[string, Transaction[]]> = [];
   items.forEach(item => {
-    const day = dayLabel(item.date);
+    const day = dayLabel(item.date, item.at);
     const at = groups.findIndex(([label]) => label === day);
     if (at === -1) {
       groups.push([day, [item]]);
@@ -5843,52 +6136,167 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
   },
-  chartPlot: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    marginTop: 20,
-    gap: 10,
-  },
+
   /* Two hairlines give the columns a scale to be read against. */
-  chartGridTop: {
+
+
+
+
+
+
+  chartHeadSide: {
+    alignItems: 'flex-end',
+    gap: 8,
+    marginTop: 4,
+  },
+  chartDelta: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+  },
+  chartDeltaUp: {
+    backgroundColor: colors.amberSoft,
+    borderColor: 'rgba(154,103,0,0.18)',
+  },
+  chartDeltaDown: {
+    backgroundColor: colors.greenSoft,
+    borderColor: 'rgba(23,132,84,0.18)',
+  },
+  chartDeltaText: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  chartDeltaTextUp: {
+    color: colors.amber,
+  },
+  chartDeltaTextDown: {
+    color: colors.green,
+  },
+  chartReset: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 999,
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+  },
+  chartResetText: {
+    color: colors.muted,
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 1,
+  },
+  chartPlot: {
+    marginTop: 14,
+    position: 'relative',
+  },
+  chartLayer: {
     position: 'absolute',
     top: 0,
     left: 0,
     right: 0,
-    height: 1,
-    backgroundColor: colors.border,
+    bottom: 0,
   },
-  chartGridMid: {
+  /* Value axis: hairline across the plot with its amount on the left, baseline stronger. */
+  chartTick: {
     position: 'absolute',
-    top: '50%',
     left: 0,
     right: 0,
+    height: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: -6,
+  },
+  chartTickBase: {
+    height: 13,
+  },
+  chartTickText: {
+    width: 26,
+    color: colors.muted,
+    fontSize: 9,
+    fontWeight: '700',
+    textAlign: 'left',
+  },
+  chartTickLine: {
+    flex: 1,
     height: 1,
     backgroundColor: colors.border,
   },
-  chartColumn: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'flex-end',
+  chartTickLineBase: {
+    backgroundColor: colors.creamDeep,
   },
-  chartBar: {
-    width: 30,
-    borderRadius: 9,
-    borderBottomLeftRadius: 3,
-    borderBottomRightRadius: 3,
+  chartAreaSlab: {
+    position: 'absolute',
+    backgroundColor: 'rgba(40,93,218,0.07)',
+  },
+  /* Two stacked alphas stand in for the vertical gradient fade a charting library would use. */
+  chartAreaDepth: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: '55%',
+    backgroundColor: 'rgba(40,93,218,0.07)',
+  },
+  chartSegment: {
+    position: 'absolute',
+    height: LINE_WIDTH,
+    borderRadius: LINE_WIDTH,
     backgroundColor: colors.blue,
   },
-  chartColumnValue: {
+  chartDotHit: {
+    position: 'absolute',
+    width: 24,
+    height: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chartDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.surface,
+    borderWidth: 2,
+    borderColor: colors.blue,
+  },
+  chartDotPeak: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: colors.blue,
+  },
+  chartDotActive: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: colors.ink,
+    borderColor: colors.surface,
+    borderWidth: 3,
+  },
+  chartCallout: {
+    position: 'absolute',
+    width: 68,
+    alignItems: 'center',
+  },
+  chartCalloutText: {
     color: colors.navy,
     fontSize: 11,
     fontWeight: '800',
-    marginBottom: 6,
+    backgroundColor: colors.cream,
+    borderRadius: 6,
+    paddingVertical: 3,
+    paddingHorizontal: 6,
+    overflow: 'hidden',
+    textAlign: 'center',
   },
-  chartColumnLabel: {
+  chartAxisLabel: {
+    position: 'absolute',
+    bottom: 0,
+    width: 52,
     color: colors.muted,
     fontSize: 10,
     fontWeight: '600',
-    marginTop: 8,
+    textAlign: 'center',
   },
   chartLegend: {
     flexDirection: 'row',
