@@ -1225,14 +1225,6 @@ function AppContent() {
             setDepositError('');
           }}
         />
-        {/* Names the provider that was just tapped, so the screen reacts to the selection instead of
-            looking like a form that never noticed it. Replaces the old "choose the account the money
-            comes from" line, which described a field this picker no longer has. */}
-        {depositProvider !== null && (
-          <Text style={styles.depositNote}>
-            Your balance updates once {depositProvider.name} confirms the top-up.
-          </Text>
-        )}
         <AmountField
           value={depositAmount}
           onChangeText={value => {
@@ -1240,15 +1232,13 @@ function AppContent() {
             setDepositError('');
           }}
           presets={[10000, 25000, 50000, 100000]}
-          note={`No fee to add money. Wallet balance: TZS ${balance.toLocaleString('en-US')}`}
+          note={`Wallet balance: TZS ${balance.toLocaleString('en-US')}`}
         />
         {depositProvider !== null && amountReady && (
           <View style={styles.depositPreview} testID="deposit-preview">
             <View style={styles.depositPreviewCopy}>
               <Text style={styles.depositPreviewLabel}>Wallet after this</Text>
-              <Text style={styles.depositPreviewMeta}>
-                From {depositProvider.name} · no top-up fee
-              </Text>
+              <Text style={styles.depositPreviewMeta}>From {depositProvider.name}</Text>
             </View>
             <Text style={styles.depositPreviewAmount}>
               TZS {(balance + numericAmount).toLocaleString('en-US')}
@@ -2893,22 +2883,30 @@ function Field({
 /**
  * Top-up sources offered in the app. Tiles, not a text field: the set is closed (these are the
  * licences the app can actually settle against) and a mistyped provider in a money flow costs the
- * user more than a tap does. `glyph` is a monogram, not the operator's logo - the app has no right to
- * reproduce their artwork, and a letter mark reads correctly at 40px where a logo would not.
+ * user more than a tap does.
+ *
+ * `logo` is the operator's own mark, pre-cut to one plate size in `assets/providers/` - the sources
+ * arrive as a wide wordmark, an app icon and two flat squares, so they are trimmed and centred on a
+ * rounded plate of their own background colour before they reach the bundle. That also means the
+ * selection state is NOT painted in brand colours: an orange HaloPesa tile and a yellow Mix tile
+ * would each need a different "selected" colour, and the ring would stop meaning "chosen". Selection
+ * is always the app's own green.
+ *
+ * Brand marks are used on the assumption the app has partner permission to show them. They stay on
+ * screen: PD-02 in src/protectedPayment/share.ts still rejects institution names in anything that
+ * leaves the device.
  */
 type DepositProviderKey = 'airtel' | 'mpesa' | 'mixbyyas' | 'halopesa';
 
 const DEPOSIT_PROVIDERS: Array<{
   key: DepositProviderKey;
   name: string;
-  glyph: string;
-  tint: string;
-  soft: string;
+  logo: number;
 }> = [
-  { key: 'airtel', name: 'Airtel Money', glyph: 'A', tint: colors.red, soft: colors.redSoft },
-  { key: 'mpesa', name: 'M-PESA', glyph: 'M', tint: colors.green, soft: colors.greenSoft },
-  { key: 'mixbyyas', name: 'Mix by YAS', glyph: 'Y', tint: colors.blue, soft: colors.blueSoft },
-  { key: 'halopesa', name: 'HaloPesa', glyph: 'H', tint: colors.amber, soft: colors.amberSoft },
+  { key: 'airtel', name: 'Airtel Money', logo: require('./assets/providers/airtel-money.png') },
+  { key: 'mpesa', name: 'M-PESA', logo: require('./assets/providers/mpesa.png') },
+  { key: 'mixbyyas', name: 'Mix by YAS', logo: require('./assets/providers/mixx-by-yas.png') },
+  { key: 'halopesa', name: 'HaloPesa', logo: require('./assets/providers/halopesa.png') },
 ];
 
 function ProviderPicker({
@@ -2933,32 +2931,25 @@ function ProviderPicker({
               onPress={() => onSelect(provider.key)}
               style={({ pressed }) => [
                 styles.providerTile,
-                // Tint is per-provider, so the selected state is not just a border the user has to
-                // read: the tile takes the colour of the wallet it stands for.
-                active && { backgroundColor: provider.soft, borderColor: provider.tint },
+                active && styles.providerTileActive,
                 pressed && styles.pressed,
               ]}
             >
-              <View
-                style={[
-                  styles.providerGlyph,
-                  { backgroundColor: active ? provider.tint : provider.soft },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.providerGlyphText,
-                    { color: active ? colors.surface : provider.tint },
-                  ]}
-                >
-                  {provider.glyph}
-                </Text>
-              </View>
+              {/* The mark carries the brand and the name below carries the word, because a plate
+                  resized to 60pt is not always legible on its own (HaloPesa's wordmark is a wide
+                  band). The image is decorative: the tile's own accessibilityLabel already names it. */}
+              <Image
+                accessibilityElementsHidden
+                key={provider.key}
+                resizeMode="contain"
+                source={provider.logo}
+                style={styles.providerLogo}
+              />
               <Text style={[styles.providerName, active && styles.providerNameActive]}>
                 {provider.name}
               </Text>
               {active && (
-                <View style={[styles.providerBadge, { backgroundColor: provider.tint }]}>
+                <View style={styles.providerBadge}>
                   <Icon name="check" size={10} tone={colors.surface} />
                 </View>
               )}
@@ -5298,16 +5289,13 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
     width: '23.5%',
   },
-  providerGlyph: {
-    alignItems: 'center',
-    borderRadius: 20,
-    height: 40,
-    justifyContent: 'center',
-    width: 40,
+  providerLogo: {
+    height: 45,
+    width: 60,
   },
-  providerGlyphText: {
-    fontSize: 15,
-    fontWeight: '800',
+  providerTileActive: {
+    backgroundColor: colors.greenSoft,
+    borderColor: colors.green,
   },
   providerName: {
     color: colors.navy,
@@ -5323,6 +5311,7 @@ const styles = StyleSheet.create({
   },
   providerBadge: {
     alignItems: 'center',
+    backgroundColor: colors.green,
     borderRadius: 8,
     height: 16,
     justifyContent: 'center',
@@ -5330,12 +5319,6 @@ const styles = StyleSheet.create({
     right: 6,
     top: 6,
     width: 16,
-  },
-  depositNote: {
-    color: colors.muted,
-    fontSize: 11.5,
-    lineHeight: 17,
-    marginTop: 10,
   },
   depositPreview: {
     alignItems: 'center',

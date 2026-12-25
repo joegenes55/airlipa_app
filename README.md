@@ -26,9 +26,16 @@ The app includes onboarding and identity review, a wallet dashboard, bank transf
 > **Top-up sources are tiles, not text — added 2026-12-25.** Add money offers exactly four providers
 > (Airtel Money, M-PESA, Mix by YAS, HaloPesa) as `DEPOSIT_PROVIDERS` in `App.tsx`; the free-text
 > "Money from" and "Account or mobile number" fields it replaced are gone, because a closed set should
-> not be typed. Watch the interaction with **PD-02**: `assertSharePayloadSafe()` rejects institution
-> names — `AIRTEL` and `HALOPESA` among them — in anything that leaves the device. A top-up is safe to
-> name the provider on screen and in the local ledger row; a top-up *notification template* must not.
+> not be typed. Each tile shows the operator's own mark from `assets/providers/` — those files are
+> pre-cut to one plate size (trimmed, centred, rounded, ~60×45 pt at 3x) rather than the raw artwork,
+> so **adding a provider means adding a plate**, not pointing at a downloaded logo. Two of the sources
+> arrive as RGB renders of transparent PNGs, i.e. with a grey/white checkerboard baked in: key that out
+> before saving the plate or it ships as a patterned background.
+>
+> Watch the interaction with **PD-02**: `assertSharePayloadSafe()` rejects institution names —
+> `AIRTEL` and `HALOPESA` among them — in anything that leaves the device. A top-up is safe to name the
+> provider on screen and in the local ledger row; a top-up *notification template* must not. Showing
+> operator logos in the app is itself a brand use that partner agreements have to cover.
 
 ## Install dependencies
 

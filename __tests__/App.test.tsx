@@ -230,21 +230,74 @@ test('picking a provider updates the amount summary in place', async () => {
   await login(renderer);
   await pressButton(renderer, 'Add money');
   expect(hostNodes(renderer, 'deposit-preview')).toEqual([]);
-  expect(containsText(renderer, 'confirms the top-up')).toBe(false);
 
   await pressButton(renderer, 'HaloPesa');
-  expect(containsText(renderer, 'HaloPesa confirms the top-up')).toBe(true);
   const tile = pressableWithLabel(renderer, 'HaloPesa');
   expect(tile!.props.accessibilityState).toEqual({ selected: true });
   // The seeded amount (TZS 50,000) against the current balance (TZS 482,500), without another tap.
+  expect(hostNodes(renderer, 'deposit-preview').length).toBe(1);
   expect(containsText(renderer, 'TZS 532,500')).toBe(true);
-  expect(containsText(renderer, 'From HaloPesa · no top-up fee')).toBe(true);
+  expect(containsText(renderer, 'From HaloPesa')).toBe(true);
 
   // A quick amount rewrites both the field and the preview.
   await pressButton(renderer, 'TZS 25,000');
   expect(containsText(renderer, 'TZS 507,500')).toBe(true);
   // And the old label on the primary action is retired: it goes to review, it does not say so.
   expect(hasButton(renderer, 'Continue to review')).toBe(false);
+});
+
+test('the confirmation sentence and the fee claims are gone from the top-up screen', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Add money');
+  await pressButton(renderer, 'M-PESA');
+  // Both before and after choosing a provider: the sentence was removed, not reworded.
+  expect(containsText(renderer, 'confirms the top-up')).toBe(false);
+  expect(containsText(renderer, 'Your balance updates')).toBe(false);
+  expect(containsText(renderer, 'no top-up fee')).toBe(false);
+  expect(containsText(renderer, 'No fee')).toBe(false);
+});
+
+test('the provider tiles carry the operator marks, one distinct asset each', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Add money');
+  // Four tiles on this screen, four marks - and not one image reused four times. The assertion is on
+  // node count rather than on the shape of `source`, because Metro hands Image a numeric asset id and
+  // Jest's asset transformer hands it a path.
+  const marks = renderer.root.findAllByType(Image);
+  expect(marks.length).toBe(4);
+  // Sources cannot be compared here: the Jest asset transformer hands every require the same stub.
+  // The distinctness check below goes to the files themselves instead.
+  for (const mark of marks) {
+    expect(mark.props.source).toBeDefined();
+  }
+  // Every referenced plate must be a real file in the repo, or the bundle build fails on a device.
+  const source = fs.readFileSync(require.resolve('../App.tsx'), 'utf8');
+  const assets = [...source.matchAll(/require\('\.\/(assets\/providers\/[a-z0-9-]+\.png)'\)/g)].map(
+    match => match[1],
+  );
+  expect(assets.sort()).toEqual([
+    'assets/providers/airtel-money.png',
+    'assets/providers/halopesa.png',
+    'assets/providers/mixx-by-yas.png',
+    'assets/providers/mpesa.png',
+  ]);
+  const digests = new Set<string>();
+  for (const asset of assets) {
+    const file = path.join(__dirname, '..', asset);
+    expect(fs.existsSync(file)).toBe(true);
+    // Bytes, not names: four files called different things could still be the same picture.
+    digests.add(require('crypto').createHash('md5').update(fs.readFileSync(file)).digest('hex'));
+  }
+  expect(digests.size).toBe(4);
+  // The monogram letters this picker used before are gone; the printed names are what remain.
+  for (const letter of ['A', 'M', 'Y', 'H']) {
+    expect(showsText(renderer, letter)).toBe(false);
+  }
+  for (const name of ['Airtel Money', 'M-PESA', 'Mix by YAS', 'HaloPesa']) {
+    expect(showsText(renderer, name)).toBe(true);
+  }
 });
 
 test('the amount field strips non-digits and shows the grouped value', async () => {
