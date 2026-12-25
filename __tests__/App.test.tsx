@@ -88,27 +88,28 @@ async function completeRegistration(renderer: ReactTestRenderer.ReactTestRendere
   for (let index = 1; index <= 6; index += 1) {
     await setField(renderer, `Verification code digit ${index}`, '1');
   }
-  await pressButton(renderer, 'Verify email');
+  await pressButton(renderer, 'Verify account');
 }
 
 test('renders correctly', async () => {
   await renderApp();
 });
 
-test('opens email verification from account setup', async () => {
+test('opens SMS verification from account setup', async () => {
   const renderer = await renderApp();
   await pressButton(renderer, 'Continue to AirLipa');
   await pressButton(renderer, 'Create an account');
   await setField(renderer, 'Password', 'password123');
   await setField(renderer, 'Confirm password', 'password123');
   await pressButton(renderer, 'Create account');
-  expect(showsText(renderer, 'Check your inbox')).toBe(true);
+  expect(showsText(renderer, 'Check your phone')).toBe(true);
+  // The number collected at sign-up is the one the code is sent to.
+  expect(containsText(renderer, 'by SMS to +255 754 000 111')).toBe(true);
 });
 
 test('logs in and opens the wallet dashboard', async () => {
   const renderer = await renderApp();
-  await goToLogin(renderer);
-  await pressButton(renderer, 'Log in');
+  await login(renderer);
   expect(showsText(renderer, 'Habari, Neema')).toBe(true);
   expect(showsText(renderer, 'TZS 482,500')).toBe(true);
 });
@@ -121,14 +122,13 @@ test('completes identity review and returns to login', async () => {
   await pressButton(renderer, 'Submit for verification');
   expect(showsText(renderer, 'Verification in review')).toBe(true);
   await pressButton(renderer, 'Continue to login');
-  await pressButton(renderer, 'Log in');
+  await submitCredentials(renderer);
   expect(showsText(renderer, 'Habari, Neema')).toBe(true);
 });
 
 test('sends a transfer through review and confirmation', async () => {
   const renderer = await renderApp();
-  await goToLogin(renderer);
-  await pressButton(renderer, 'Log in');
+  await login(renderer);
   await pressButton(renderer, 'Send money');
   await pressButton(renderer, 'Continue');
   await pressButton(renderer, 'Review transfer');
@@ -139,8 +139,7 @@ test('sends a transfer through review and confirmation', async () => {
 
 test('completes a withdrawal and shows its receipt', async () => {
   const renderer = await renderApp();
-  await goToLogin(renderer);
-  await pressButton(renderer, 'Log in');
+  await login(renderer);
   await pressButton(renderer, 'Withdraw');
   await pressButton(renderer, 'Continue to review');
   await pressButton(renderer, 'Review withdrawal');
@@ -150,8 +149,7 @@ test('completes a withdrawal and shows its receipt', async () => {
 
 test('completes a bill payment and shows its receipt', async () => {
   const renderer = await renderApp();
-  await goToLogin(renderer);
-  await pressButton(renderer, 'Log in');
+  await login(renderer);
   await pressButton(renderer, 'Pay bills');
   await pressButton(renderer, 'TANESCO - Electricity (LUKU)');
   await pressButton(renderer, 'Fetch bill');
@@ -179,10 +177,24 @@ async function openFundedDetail(
   await pressButton(renderer, `Pay TZS ${Number(amount).toLocaleString('en-US')}`);
 }
 
-async function login(renderer: ReactTestRenderer.ReactTestRenderer) {
-  await pressButton(renderer, 'Continue to AirLipa');
-  await pressButton(renderer, 'I already have an account');
+/**
+ * Signs in the way the app now demands: an identifier plus a password of at least eight
+ * characters. The mobile route is the default, matching how the account was created.
+ */
+async function submitCredentials(renderer: ReactTestRenderer.ReactTestRenderer) {
+  await setField(renderer, 'Password', 'password123');
   await pressButton(renderer, 'Log in');
+}
+
+async function login(
+  renderer: ReactTestRenderer.ReactTestRenderer,
+  method: 'MOBILE' | 'EMAIL' = 'MOBILE',
+) {
+  await goToLogin(renderer);
+  if (method === 'EMAIL') {
+    await pressButton(renderer, 'Sign in with email');
+  }
+  await submitCredentials(renderer);
 }
 
 test('walks a protected payment from draft to funded through the UI', async () => {
@@ -257,16 +269,21 @@ test('surfaces a rejection instead of silently ignoring an illegal transition', 
 
 test('customer-facing copy never markets the service as escrow (FR-M06-09)', async () => {
   const renderer = await renderApp();
-  const loginAndOpenEscrow = async () => {
-    await pressButton(renderer, 'Continue to AirLipa');
-    await pressButton(renderer, 'I already have an account');
-    await pressButton(renderer, 'Log in');
-    await pressButton(renderer, 'Protected payments');
-  };
-  await loginAndOpenEscrow();
   const scan = () => {
     expect(renderedTexts(renderer).filter(text => /escrow/i.test(text))).toEqual([]);
   };
+
+  // Sign-up and sign-in first, including the mobile fields added for phone-based accounts.
+  await pressButton(renderer, 'Continue to AirLipa');
+  await pressButton(renderer, 'Create an account');
+  scan();
+  await pressButton(renderer, 'Log in');
+  scan();
+  await pressButton(renderer, 'Sign in with email');
+  scan();
+
+  await submitCredentials(renderer);
+  await pressButton(renderer, 'Protected payments');
   scan();
 
   await pressButton(renderer, 'Start a protected payment');
@@ -373,4 +390,113 @@ test('shared screens carry no commercial escrow wording', async () => {
   await pressButton(renderer, 'Share this agreement');
   await pressButton(renderer, 'Create share link');
   expect(renderedTexts(renderer).filter(text => /escrow/i.test(text))).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------
+// Mobile number at registration, and phone-or-email sign-in
+// ---------------------------------------------------------------------------
+
+test('registration collects a mobile number and normalises it to E.164', async () => {
+  const renderer = await renderApp();
+  await pressButton(renderer, 'Continue to AirLipa');
+  await pressButton(renderer, 'Create an account');
+
+  expect(showsText(renderer, 'Mobile number')).toBe(true);
+  // Live feedback under the field, so the customer sees the number that will actually be dialled.
+  expect(containsText(renderer, 'Saved as +255 754 000 111')).toBe(true);
+
+  await setField(renderer, 'Mobile number', '0713 004 551');
+  expect(containsText(renderer, 'Saved as +255 713 004 551')).toBe(true);
+
+  await setField(renderer, 'Password', 'password123');
+  await setField(renderer, 'Confirm password', 'password123');
+  await pressButton(renderer, 'Create account');
+  expect(showsText(renderer, 'Check your phone')).toBe(true);
+  expect(containsText(renderer, 'by SMS to +255 713 004 551')).toBe(true);
+});
+
+test('registration refuses a number that is not a Tanzanian mobile', async () => {
+  const renderer = await renderApp();
+  await pressButton(renderer, 'Continue to AirLipa');
+  await pressButton(renderer, 'Create an account');
+  await setField(renderer, 'Mobile number', '0713');
+  expect(containsText(renderer, 'Not a Tanzanian mobile number yet')).toBe(true);
+
+  await setField(renderer, 'Password', 'password123');
+  await setField(renderer, 'Confirm password', 'password123');
+  await pressButton(renderer, 'Create account');
+
+  expect(containsText(renderer, 'Enter a reachable Tanzanian mobile number')).toBe(true);
+  // Refused before the account is created, so no verification SMS is ever sent.
+  expect(containsText(renderer, 'Check your phone')).toBe(false);
+});
+
+test('local, international and trunk forms of one number all sign in', async () => {
+  const renderer = await renderApp();
+  await goToLogin(renderer);
+  await setField(renderer, 'Mobile number', '+255 754 000 111');
+  expect(containsText(renderer, 'Recognised as +255 754 000 111')).toBe(true);
+  await setField(renderer, 'Mobile number', '00255754000111');
+  expect(containsText(renderer, 'Recognised as +255 754 000 111')).toBe(true);
+  await setField(renderer, 'Mobile number', '0754 000 111');
+  expect(containsText(renderer, 'Recognised as +255 754 000 111')).toBe(true);
+  await submitCredentials(renderer);
+  expect(showsText(renderer, 'Habari, Neema')).toBe(true);
+});
+
+test('the email route swaps the identifier field and still signs in', async () => {
+  const renderer = await renderApp();
+  await goToLogin(renderer);
+  await pressButton(renderer, 'Sign in with email');
+  expect(showsText(renderer, 'Mobile number')).toBe(false);
+  expect(showsText(renderer, 'Email address')).toBe(true);
+
+  await submitCredentials(renderer);
+  expect(showsText(renderer, 'Habari, Neema')).toBe(true);
+});
+
+test('sign-in rejects a bad identifier or a short password before doing anything', async () => {
+  const renderer = await renderApp();
+  await goToLogin(renderer);
+
+  await setField(renderer, 'Mobile number', '0713 00 4');
+  await setField(renderer, 'Password', 'password123');
+  await pressButton(renderer, 'Log in');
+  expect(containsText(renderer, 'Enter the mobile number on your account')).toBe(true);
+  expect(showsText(renderer, 'Habari, Neema')).toBe(false);
+
+  await setField(renderer, 'Mobile number', '0754 000 111');
+  await setField(renderer, 'Password', 'short');
+  await pressButton(renderer, 'Log in');
+  expect(containsText(renderer, 'Enter your password (at least 8 characters)')).toBe(true);
+  expect(showsText(renderer, 'Habari, Neema')).toBe(false);
+
+  await setField(renderer, 'Password', 'password123');
+  await pressButton(renderer, 'Log in');
+  expect(showsText(renderer, 'Habari, Neema')).toBe(true);
+});
+
+test('recovery offers the same two routes and validates the destination first', async () => {
+  const renderer = await renderApp();
+  await goToLogin(renderer);
+  await pressButton(renderer, 'Forgot password?');
+  expect(containsText(renderer, 'SEND CODE TO')).toBe(true);
+
+  // Mobile is the default route, matching sign-in.
+  await setField(renderer, 'Mobile number', '0813 004 551');
+  await pressButton(renderer, 'Send recovery code');
+  expect(containsText(renderer, 'Enter the mobile number on your account')).toBe(true);
+  expect(containsText(renderer, 'Code sent')).toBe(false);
+
+  await setField(renderer, 'Mobile number', '0754 000 111');
+  await pressButton(renderer, 'Send recovery code');
+  expect(containsText(renderer, 'Code sent')).toBe(true);
+  // The confirmation names the number it actually went to, in E.164 form.
+  expect(containsText(renderer, '+255 754 000 111')).toBe(true);
+
+  // Back at sign-in, switching the route swaps the identifier field it asks for.
+  await pressButton(renderer, 'Back to login');
+  await pressButton(renderer, 'Sign in with email');
+  expect(showsText(renderer, 'Mobile number')).toBe(false);
+  expect(showsText(renderer, 'Email address')).toBe(true);
 });

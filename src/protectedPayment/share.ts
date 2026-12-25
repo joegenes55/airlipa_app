@@ -19,6 +19,7 @@
  *  - FR-M06-09: the commercial term "escrow" is not used before regulatory approval.
  */
 
+import { normalizeMsisdn } from '../phone';
 import type { EscrowTerms, ShareChannel, ShareGrant, ShareScope } from './types';
 
 /** Canonical host for the authoritative record. */
@@ -239,31 +240,11 @@ export function buildLaunchUri(
   return { uri: message, fallbackUri: message };
 }
 
-/** Tanzanian MSISDN → E.164 digits without '+'. 0713…, +255713… and 00255713… all map. */
-export function normalizeMsisdn(input?: string): string | undefined {
-  if (input === undefined) {
-    return undefined;
-  }
-  const digits = input.replace(/\D/g, '');
-  if (digits === '') {
-    return undefined;
-  }
-  if (digits.startsWith('00255')) {
-    return digits.slice(2);
-  }
-  if (digits.startsWith('255')) {
-    return digits;
-  }
-  if (digits.startsWith('0')) {
-    return `255${digits.slice(1)}`;
-  }
-  return digits;
-}
-
-export function isValidMsisdn(input: string): boolean {
-  const normalized = normalizeMsisdn(input);
-  return normalized !== undefined && normalized.length >= 9 && normalized.length <= 15;
-}
+/**
+ * Number handling lives in `src/phone.ts` so sign-up, sign-in and agreement sharing agree on what
+ * a usable mobile number is. Re-exported here because callers of this module already import it.
+ */
+export { isValidMsisdn, normalizeMsisdn } from '../phone';
 
 /**
  * GSM-7 default alphabet plus the extension table (each extension char costs two positions).
