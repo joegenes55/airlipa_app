@@ -571,3 +571,59 @@ test('protected payments keep the dominant slot on the dashboard', async () => {
   expect(containsText(renderer, 'Nothing protected yet')).toBe(true);
   expect(containsText(renderer, 'only after you confirm it arrived')).toBe(true);
 });
+
+// ---------------------------------------------------------------------------
+// Spending chart + grouped activity (dashboard pass 2).
+// ---------------------------------------------------------------------------
+
+test('the spending chart plots the days that actually have spending', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  expect(containsText(renderer, 'SPENDING')).toBe(true);
+  // Seeds: 20,000 bill + 75,000 sent + 80,000 withdrawal.
+  expect(containsText(renderer, 'TZS 175,000')).toBe(true);
+  expect(containsText(renderer, '3 payments out')).toBe(true);
+  // Day columns: today carries 20,000 + 75,000, yesterday 80,000.
+  expect(containsText(renderer, '95k')).toBe(true);
+  expect(containsText(renderer, '80k')).toBe(true);
+  // The legend is share of outflow, rounded.
+  expect(containsText(renderer, 'Withdrawn 46%')).toBe(true);
+  expect(containsText(renderer, 'Sent 43%')).toBe(true);
+});
+
+test('the dashboard no longer offers the saved-provider panel', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  expect(hasButton(renderer, 'Pay TANESCO bill')).toBe(false);
+  expect(hasButton(renderer, 'All bill payments')).toBe(false);
+  // Bills are still one tap away from the shortcut row.
+  expect(hasButton(renderer, 'Pay bills')).toBe(true);
+});
+
+test('recent activity groups by day and flags unsettled entries', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  expect(containsText(renderer, 'TODAY')).toBe(true);
+  expect(containsText(renderer, 'YESTERDAY')).toBe(true);
+  // The withdrawal is still Processing, and that has to be visible in the list.
+  expect(containsText(renderer, 'PROCESSING')).toBe(true);
+  await pressButton(renderer, 'Wallet withdrawal');
+  expect(containsText(renderer, 'TX-28452')).toBe(true);
+  // Outflow carries a minus on the detail screen too, matching the list.
+  expect(containsText(renderer, '−TZS 80,000')).toBe(true);
+});
+
+test('a payment made now joins today instead of inventing a period', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await pressButton(renderer, 'Continue');
+  await pressButton(renderer, 'Review transfer');
+  await pressButton(renderer, 'Continue to confirmation');
+  await pressButton(renderer, 'Send TZS 75,000');
+  await pressButton(renderer, 'Back to home');
+  // Outflow is now 175,000 + 75,000, and today's column absorbed the 'Just now' entry.
+  expect(containsText(renderer, 'TZS 250,000')).toBe(true);
+  expect(containsText(renderer, '170k')).toBe(true);
+  expect(containsText(renderer, '4 payments out')).toBe(true);
+});
