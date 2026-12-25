@@ -1023,7 +1023,12 @@ function AppContent() {
               accessibilityLabel={showBalance ? 'Hide balance' : 'Show balance'}
               onPress={() => setShowBalance(value => !value)}
               style={styles.walletToggle}>
-              <Text style={styles.walletToggleGlyph}>{showBalance ? '◉' : '◎'}</Text>
+              <Icon
+                name={showBalance ? 'eyeOff' : 'eye'}
+                size={17}
+                tone={colors.surface}
+                fill="rgba(255,255,255,0.16)"
+              />
             </Pressable>
           </View>
           <Text style={styles.walletAmount}>
@@ -1048,18 +1053,18 @@ function AppContent() {
 
         <View style={styles.quickRow}>
           {[
-            ['↓', 'Add money', 'deposit-amount'],
-            ['↗', 'Send', 'send-recipient'],
-            ['▣', 'Pay bills', 'bills'],
-            ['⊞', 'All services', 'more'],
-          ].map(([glyph, label, target]) => (
+            ['deposit', 'Add money', 'deposit-amount', colors.green],
+            ['send', 'Send', 'send-recipient', colors.blue],
+            ['shield', 'Protected payment', 'escrow', colors.clay],
+            ['grid', 'All services', 'more', colors.navy],
+          ].map(([icon, label, target, tint]) => (
             <Pressable
               key={label}
               accessibilityRole="button"
               accessibilityLabel={label}
               onPress={() => setScreen(target as Screen)}
               style={({ pressed }) => [styles.quickTile, pressed && styles.pressed]}>
-              <Text style={styles.quickGlyph}>{glyph}</Text>
+              <Icon name={icon} size={22} tone={tint} fill={colors.surface} />
               <Text style={styles.quickLabel}>{label}</Text>
             </Pressable>
           ))}
@@ -1073,7 +1078,7 @@ function AppContent() {
           <View style={styles.heroMotif}>
             <View style={styles.heroRing} />
             <View style={styles.heroRingInner}>
-              <Text style={styles.heroGlyph}>◇</Text>
+              <Icon name="shield" size={22} tone={colors.surface} fill={colors.clay} />
             </View>
           </View>
           <View style={styles.heroCopy}>
@@ -1614,6 +1619,12 @@ function AppContent() {
           title="Protected payments"
           detail="Money held by our licensed partner until you confirm"
           onPress={() => setScreen('escrow')}
+        />
+        <FeatureRow
+          glyph="▣"
+          title="Bill payments"
+          detail="Electricity, water, internet and TV"
+          onPress={() => setScreen('bills')}
         />
         <FeatureRow
           glyph="▣"
@@ -3031,6 +3042,253 @@ function StepLabel({
   );
 }
 
+const ICON_STROKE = 1.8;
+
+type IconShape = {
+  kind: 'bar' | 'box' | 'dot' | 'knob';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rot?: number;
+  r?: [number, number, number, number];
+};
+
+/**
+ * Line icons drawn from Views on a 24x24 grid.
+ *
+ * A glyph font (@expo/vector-icons, react-native-vector-icons) needs a native font linked
+ * into both apps, and react-native-svg is a native module; this pilot has stayed
+ * native-free, so every mark is composed from the same primitives as the spending chart:
+ * a bar is a capsule of thickness `h`, length `w`, rotated about its centre, and a box is a
+ * rounded outline. One stroke weight and one grid across the set is what makes it read as
+ * a family rather than as decoration.
+ */
+const ICON_SHAPES: Record<string, IconShape[]> = {
+  home: [
+    { kind: 'box', x: 12, y: 15.6, w: 13, h: 10.8, r: [1.6, 1.6, 1.6, 1.6] },
+    { kind: 'bar', x: 8, y: 7.9, w: 10.3, h: 1.8, rot: -39.5 },
+    { kind: 'bar', x: 16, y: 7.9, w: 10.3, h: 1.8, rot: 39.5 },
+  ],
+  card: [
+    { kind: 'box', x: 12, y: 12, w: 19, h: 14, r: [3.2, 3.2, 3.2, 3.2] },
+    { kind: 'bar', x: 12, y: 8.4, w: 16.4, h: 2.4 },
+    { kind: 'bar', x: 8.6, y: 15.6, w: 6, h: 1.8 },
+  ],
+  chat: [
+    { kind: 'box', x: 12, y: 10.2, w: 18, h: 13, r: [3.4, 3.4, 3.4, 3.4] },
+    { kind: 'bar', x: 7.2, y: 17.4, w: 5.2, h: 1.8, rot: 45 },
+    { kind: 'dot', x: 7.6, y: 10.2, w: 2.2, h: 2.2 },
+    { kind: 'dot', x: 12, y: 10.2, w: 2.2, h: 2.2 },
+    { kind: 'dot', x: 16.4, y: 10.2, w: 2.2, h: 2.2 },
+  ],
+  user: [
+    { kind: 'box', x: 12, y: 7.6, w: 8.4, h: 8.4, r: [4.2, 4.2, 4.2, 4.2] },
+    { kind: 'box', x: 12, y: 18.8, w: 16.4, h: 9.6, r: [4.8, 4.8, 1.6, 1.6] },
+  ],
+  shield: [
+    { kind: 'bar', x: 12, y: 4.6, w: 11, h: 1.8 },
+    { kind: 'bar', x: 6.3, y: 8.6, w: 8, h: 1.8, rot: 90 },
+    { kind: 'bar', x: 17.7, y: 8.6, w: 8, h: 1.8, rot: 90 },
+    { kind: 'bar', x: 9.2, y: 16.7, w: 9.4, h: 1.8, rot: 54 },
+    { kind: 'bar', x: 14.8, y: 16.7, w: 9.4, h: 1.8, rot: -54 },
+    { kind: 'bar', x: 9.9, y: 11.4, w: 3.4, h: 1.8, rot: 45 },
+    { kind: 'bar', x: 12.6, y: 10.1, w: 5.4, h: 1.8, rot: -45 },
+  ],
+  bell: [
+    { kind: 'box', x: 12, y: 10.4, w: 13, h: 12.4, r: [6.2, 6.2, 1.8, 1.8] },
+    { kind: 'bar', x: 12, y: 16.9, w: 17, h: 1.8 },
+    { kind: 'bar', x: 12, y: 20, w: 4.4, h: 1.8 },
+    { kind: 'dot', x: 12, y: 4.6, w: 2.2, h: 2.2 },
+  ],
+  deposit: [
+    { kind: 'bar', x: 12, y: 6.6, w: 6.6, h: 1.8, rot: 90 },
+    { kind: 'bar', x: 9.6, y: 11.9, w: 5.4, h: 1.8, rot: 45 },
+    { kind: 'bar', x: 14.4, y: 11.9, w: 5.4, h: 1.8, rot: -45 },
+    { kind: 'bar', x: 6.4, y: 17.4, w: 6.4, h: 1.8, rot: 90 },
+    { kind: 'bar', x: 17.6, y: 17.4, w: 6.4, h: 1.8, rot: 90 },
+    { kind: 'bar', x: 12, y: 21.2, w: 11.2, h: 1.8 },
+  ],
+  withdraw: [
+    { kind: 'bar', x: 12, y: 9.6, w: 6.6, h: 1.8, rot: 90 },
+    { kind: 'bar', x: 9.6, y: 8.2, w: 5.4, h: 1.8, rot: -45 },
+    { kind: 'bar', x: 14.4, y: 8.2, w: 5.4, h: 1.8, rot: 45 },
+    { kind: 'bar', x: 6.4, y: 17.4, w: 6.4, h: 1.8, rot: 90 },
+    { kind: 'bar', x: 17.6, y: 17.4, w: 6.4, h: 1.8, rot: 90 },
+    { kind: 'bar', x: 12, y: 21.2, w: 11.2, h: 1.8 },
+  ],
+  send: [
+    { kind: 'bar', x: 11.5, y: 12.5, w: 18.4, h: 1.8, rot: -45 },
+    { kind: 'bar', x: 14.6, y: 6, w: 6.8, h: 1.8 },
+    { kind: 'bar', x: 18, y: 9.4, w: 6.8, h: 1.8, rot: 90 },
+  ],
+  grid: [
+    { kind: 'box', x: 7.2, y: 7.2, w: 9, h: 9, r: [2, 2, 2, 2] },
+    { kind: 'box', x: 16.8, y: 7.2, w: 9, h: 9, r: [2, 2, 2, 2] },
+    { kind: 'box', x: 7.2, y: 16.8, w: 9, h: 9, r: [2, 2, 2, 2] },
+    { kind: 'box', x: 16.8, y: 16.8, w: 9, h: 9, r: [2, 2, 2, 2] },
+  ],
+  eye: [
+    { kind: 'box', x: 12, y: 12, w: 19, h: 12, r: [6, 6, 6, 6] },
+    { kind: 'dot', x: 12, y: 12, w: 5.8, h: 5.8 },
+  ],
+  eyeOff: [
+    { kind: 'box', x: 12, y: 12, w: 19, h: 12, r: [6, 6, 6, 6] },
+    { kind: 'dot', x: 12, y: 12, w: 5.8, h: 5.8 },
+    { kind: 'bar', x: 12, y: 12, w: 21.5, h: 2.2, rot: -33 },
+  ],
+  receipt: [
+    { kind: 'box', x: 12, y: 11.6, w: 15, h: 16.8, r: [2.2, 2.2, 2.2, 2.2] },
+    { kind: 'bar', x: 12, y: 7.6, w: 9, h: 1.8 },
+    { kind: 'bar', x: 12, y: 11.4, w: 9, h: 1.8 },
+    { kind: 'bar', x: 9.6, y: 15.2, w: 4.2, h: 1.8 },
+  ],
+  clock: [
+    { kind: 'box', x: 12, y: 12, w: 18, h: 18, r: [9, 9, 9, 9] },
+    { kind: 'bar', x: 12, y: 9.7, w: 4.6, h: 1.8, rot: 90 },
+    { kind: 'bar', x: 13.9, y: 12, w: 3.6, h: 1.8 },
+  ],
+  lock: [
+    { kind: 'box', x: 12, y: 8.6, w: 10, h: 10, r: [5, 5, 0, 0] },
+    { kind: 'box', x: 12, y: 16.2, w: 16, h: 10.6, r: [2.6, 2.6, 2.6, 2.6] },
+    { kind: 'dot', x: 12, y: 15.6, w: 2.8, h: 2.8 },
+  ],
+  sliders: [
+    { kind: 'bar', x: 12, y: 7, w: 18, h: 1.8 },
+    { kind: 'bar', x: 12, y: 12, w: 18, h: 1.8 },
+    { kind: 'bar', x: 12, y: 17, w: 18, h: 1.8 },
+    { kind: 'knob', x: 8.2, y: 7, w: 4.6, h: 4.6 },
+    { kind: 'knob', x: 15.8, y: 12, w: 4.6, h: 4.6 },
+    { kind: 'knob', x: 10.4, y: 17, w: 4.6, h: 4.6 },
+  ],
+  check: [
+    { kind: 'bar', x: 9.25, y: 13.2, w: 5, h: 1.8, rot: 45 },
+    { kind: 'bar', x: 13.3, y: 11.6, w: 7.6, h: 1.8, rot: -45 },
+  ],
+  chevron: [
+    { kind: 'bar', x: 12, y: 9, w: 7.2, h: 1.8, rot: 56 },
+    { kind: 'bar', x: 12, y: 15, w: 7.2, h: 1.8, rot: -56 },
+  ],
+  close: [
+    { kind: 'bar', x: 12, y: 12, w: 14, h: 1.8, rot: 45 },
+    { kind: 'bar', x: 12, y: 12, w: 14, h: 1.8, rot: -45 },
+  ],
+  wallet: [
+    { kind: 'box', x: 12, y: 12.5, w: 19, h: 14, r: [3.2, 3.2, 3.2, 3.2] },
+    { kind: 'bar', x: 12, y: 7.2, w: 16.6, h: 2.2 },
+    { kind: 'dot', x: 17, y: 14.6, w: 3.2, h: 3.2 },
+  ],
+};
+
+/** Which of the old unicode placeholders map onto a drawn icon. Letters stay letters:
+ * they are monograms (Asha, TANESCO), not icons, and drawing them as icons would be a lie. */
+const GLYPH_ICONS: Record<string, string> = {
+  '♧': 'bell',
+  '▤': 'card',
+  '▣': 'receipt',
+  '⚙': 'sliders',
+  '◎': 'user',
+  '↗': 'send',
+  '◷': 'clock',
+  '◇': 'shield',
+  '↓': 'deposit',
+  '↑': 'withdraw',
+  '⊞': 'grid',
+  '▦': 'grid',
+  '⌂': 'home',
+  '◫': 'chat',
+  '☺': 'user',
+  '✕': 'close',
+  '✓': 'check',
+};
+
+function Icon({
+  name,
+  size = 22,
+  tone = colors.ink,
+  fill = 'transparent',
+  style,
+}: {
+  name: string;
+  size?: number;
+  tone?: string;
+  fill?: string;
+  style?: object;
+}) {
+  const shapes = ICON_SHAPES[name] ?? [];
+  const u = size / 24;
+  const stroke = ICON_STROKE * u;
+  return (
+    <View testID="icon" style={[styles.iconShell, { width: size, height: size }, style]}>
+      {shapes.map((shape, index) => {
+        const left = (shape.x - shape.w / 2) * u;
+        const top = (shape.y - shape.h / 2) * u;
+        if (shape.kind === 'bar') {
+          return (
+            <View
+              key={index}
+              style={[
+                styles.iconShape,
+                {
+                  left,
+                  top,
+                  width: shape.w * u,
+                  height: shape.h * u,
+                  borderRadius: (shape.h / 2) * u,
+                  backgroundColor: tone,
+                  transform: shape.rot ? [{ rotate: `${shape.rot}deg` }] : undefined,
+                },
+              ]}
+            />
+          );
+        }
+        if (shape.kind === 'dot') {
+          return (
+            <View
+              key={index}
+              style={[
+                styles.iconShape,
+                {
+                  left,
+                  top,
+                  width: shape.w * u,
+                  height: shape.h * u,
+                  borderRadius: (shape.w / 2) * u,
+                  backgroundColor: tone,
+                },
+              ]}
+            />
+          );
+        }
+        const radii = shape.r ?? [2, 2, 2, 2];
+        // A knob sits on its rail, so it carries the parent's colour; a box stays hollow.
+        const shellFill = shape.kind === 'knob' ? fill : 'transparent';
+        return (
+          <View
+            key={index}
+            style={[
+              styles.iconShape,
+              {
+                left: left + stroke / 2,
+                top: top + stroke / 2,
+                width: shape.w * u - stroke,
+                height: shape.h * u - stroke,
+                borderWidth: stroke,
+                borderColor: tone,
+                borderTopLeftRadius: radii[0] * u,
+                borderTopRightRadius: radii[1] * u,
+                borderBottomRightRadius: radii[2] * u,
+                borderBottomLeftRadius: radii[3] * u,
+                backgroundColor: shellFill,
+              },
+            ]}
+          />
+        );
+      })}
+    </View>
+  );
+}
+
 function FeatureRow({
   glyph,
   title,
@@ -3042,10 +3300,15 @@ function FeatureRow({
   detail: string;
   onPress?: () => void;
 }) {
+  const icon = GLYPH_ICONS[glyph];
   const contents = (
     <>
       <View style={styles.featureGlyphWrap}>
-        <Text style={styles.featureGlyph}>{glyph}</Text>
+        {icon ? (
+          <Icon name={icon} size={21} tone={colors.blue} fill={colors.blueSoft} />
+        ) : (
+          <Text style={styles.featureGlyph}>{glyph}</Text>
+        )}
       </View>
       <View style={styles.featureCopy}>
         <Text style={styles.rowTitle}>{title}</Text>
@@ -3535,23 +3798,21 @@ function TransactionRow({
   divided?: boolean;
 }) {
   const inflow = transaction.kind === 'received' || transaction.kind === 'deposit';
-  const glyph =
+  const icon =
     transaction.kind === 'bill'
-      ? '▣'
+      ? 'receipt'
       : transaction.kind === 'withdrawal'
-        ? '↑'
-        : transaction.kind === 'deposit'
-          ? '↓'
-          : inflow
-            ? '↙'
-            : '↗';
+        ? 'withdraw'
+        : transaction.kind === 'sent'
+          ? 'send'
+          : 'deposit';
   const tone = inflow
-    ? { wrap: styles.txIconIn, mark: styles.txGlyphIn }
+    ? { wrap: styles.txIconIn, color: colors.green, bg: colors.greenSoft }
     : transaction.kind === 'bill'
-      ? { wrap: styles.txIconBill, mark: styles.txGlyphBill }
+      ? { wrap: styles.txIconBill, color: colors.clay, bg: colors.claySoft }
       : transaction.kind === 'withdrawal'
-        ? { wrap: styles.txIconWait, mark: styles.txGlyphWait }
-        : { wrap: styles.txIconOut, mark: styles.txGlyphOut };
+        ? { wrap: styles.txIconWait, color: colors.amber, bg: colors.amberSoft }
+        : { wrap: styles.txIconOut, color: colors.blue, bg: colors.blueSoft };
   const clock = transaction.date.includes(',')
     ? transaction.date.split(',')[1].trim()
     : transaction.date;
@@ -3567,7 +3828,7 @@ function TransactionRow({
         pressed && styles.pressed,
       ]}>
       <View style={[styles.txIcon, tone.wrap]}>
-        <Text style={[styles.txGlyph, tone.mark]}>{glyph}</Text>
+        <Icon name={icon} size={19} tone={tone.color} fill={tone.bg} />
       </View>
       <View style={styles.txBody}>
         <Text style={styles.txTitle} numberOfLines={1}>
@@ -3645,13 +3906,18 @@ function RoundButton({
   glyph: string;
   onPress: () => void;
 }) {
+  const icon = GLYPH_ICONS[glyph];
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
       style={styles.roundButton}>
-      <Text style={styles.roundButtonGlyph}>{glyph}</Text>
+      {icon ? (
+        <Icon name={icon} size={20} tone={colors.navy} fill={colors.surface} />
+      ) : (
+        <Text style={styles.roundButtonGlyph}>{glyph}</Text>
+      )}
     </Pressable>
   );
 }
@@ -4771,14 +5037,14 @@ function BottomTabs({
   onSelect: (tab: Tab) => void;
 }) {
   const tabs: Array<[Tab, string, string]> = [
-    ['home', '⌂', 'Home'],
-    ['payment', '▤', 'Payment'],
-    ['message', '◫', 'Message'],
-    ['account', '☺', 'Account'],
+    ['home', 'home', 'Home'],
+    ['payment', 'card', 'Payment'],
+    ['message', 'chat', 'Message'],
+    ['account', 'user', 'Account'],
   ];
   return (
     <View style={[styles.bottomTabs, { paddingBottom: Math.max(bottomInset, 8) }]}>
-      {tabs.map(([tab, glyph, label]) => (
+      {tabs.map(([tab, icon, label]) => (
         <Pressable
           key={tab}
           accessibilityRole="button"
@@ -4786,7 +5052,13 @@ function BottomTabs({
           accessibilityState={{ selected: active === tab }}
           onPress={() => onSelect(tab)}
           style={styles.tab}>
-          <Text style={[styles.tabGlyph, active === tab && styles.tabActive]}>{glyph}</Text>
+          <Icon
+            name={icon}
+            size={22}
+            tone={active === tab ? colors.blue : colors.muted}
+            fill={colors.surface}
+            style={styles.tabIcon}
+          />
           <Text style={[styles.tabLabel, active === tab && styles.tabActive]}>
             {label}
           </Text>
@@ -5436,11 +5708,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: 3,
   },
-  tabGlyph: {
-    color: colors.muted,
-    fontSize: 19,
-    fontWeight: '600',
-    marginBottom: 2,
+
+  tabIcon: {
+    marginBottom: 4,
   },
   tabLabel: {
     color: colors.muted,
@@ -5919,10 +6189,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  walletToggleGlyph: {
-    color: colors.surface,
-    fontSize: 15,
-  },
+
   walletAmount: {
     color: colors.surface,
     fontSize: 32,
@@ -5991,11 +6258,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  quickGlyph: {
-    color: colors.blue,
-    fontSize: 19,
-    fontWeight: '800',
-  },
+
   quickLabel: {
     color: colors.navy,
     fontSize: 11,
@@ -6033,11 +6296,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  heroGlyph: {
-    color: colors.surface,
-    fontSize: 18,
-    fontWeight: '800',
-  },
+
   heroCopy: {
     flex: 1,
   },
@@ -6079,6 +6338,13 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     marginTop: 12,
     textAlign: 'center',
+  },
+  // --- Icons ---
+  iconShell: {
+    overflow: 'hidden',
+  },
+  iconShape: {
+    position: 'absolute',
   },
   // --- Spending chart ---
   chartCard: {
@@ -6378,22 +6644,11 @@ const styles = StyleSheet.create({
   txIconWait: {
     backgroundColor: colors.amberSoft,
   },
-  txGlyph: {
-    fontSize: 15,
-    fontWeight: '800',
-  },
-  txGlyphIn: {
-    color: colors.green,
-  },
-  txGlyphOut: {
-    color: colors.blue,
-  },
-  txGlyphBill: {
-    color: colors.clay,
-  },
-  txGlyphWait: {
-    color: colors.amber,
-  },
+
+
+
+
+
   txBody: {
     flex: 1,
   },
