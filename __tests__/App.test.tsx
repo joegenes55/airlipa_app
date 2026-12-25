@@ -6,7 +6,8 @@ import fs from 'fs';
 import path from 'path';
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { Image, Linking, Text } from 'react-native';
+import { Image, Linking, ScrollView, Text } from 'react-native';
+import { DISCLAIMERS, assertSharePayloadSafe } from '../src/protectedPayment/share';
 import App, { ICONS } from '../App';
 
 jest.mock('react-native-safe-area-context', () =>
@@ -194,8 +195,8 @@ async function openFundedDetail(
   amount = '120000',
 ) {
   await login(renderer);
-  await pressButton(renderer, 'See protected payments');
-  await pressButton(renderer, 'Start a protected payment');
+  await pressButton(renderer, 'See escrow payments');
+  await pressButton(renderer, 'Start an escrow payment');
   await setField(renderer, 'Amount in Tanzanian shillings', amount);
   await pressButton(renderer, 'Review terms and fees');
   await pressButton(renderer, 'Accept terms as buyer');
@@ -227,8 +228,8 @@ test('walks a protected payment from draft to funded through the UI', async () =
   const renderer = await renderApp();
   await login(renderer);
 
-  await pressButton(renderer, 'See protected payments');
-  await pressButton(renderer, 'Start a protected payment');
+  await pressButton(renderer, 'See escrow payments');
+  await pressButton(renderer, 'Start an escrow payment');
 
   await setField(renderer, 'Amount in Tanzanian shillings', '250000');
   await pressButton(renderer, 'Review terms and fees');
@@ -254,8 +255,8 @@ test('walks a protected payment from draft to funded through the UI', async () =
 test('protects value, disputes it and records the freeze in the ledger', async () => {
   const renderer = await renderApp();
   await login(renderer);
-  await pressButton(renderer, 'See protected payments');
-  await pressButton(renderer, 'Start a protected payment');
+  await pressButton(renderer, 'See escrow payments');
+  await pressButton(renderer, 'Start an escrow payment');
   await setField(renderer, 'Amount in Tanzanian shillings', '120000');
   await pressButton(renderer, 'Review terms and fees');
   await pressButton(renderer, 'Accept terms as buyer');
@@ -285,37 +286,37 @@ test('protects value, disputes it and records the freeze in the ledger', async (
 test('surfaces a rejection instead of silently ignoring an illegal transition', async () => {
   const renderer = await renderApp();
   await login(renderer);
-  await pressButton(renderer, 'See protected payments');
-  await pressButton(renderer, 'Start a protected payment');
+  await pressButton(renderer, 'See escrow payments');
+  await pressButton(renderer, 'Start an escrow payment');
   await setField(renderer, 'Amount in Tanzanian shillings', '999');
   await pressButton(renderer, 'Review terms and fees');
   // Below the demo floor: the form refuses and explains, without creating an agreement.
   expect(showsText(renderer, 'Enter a whole amount of TZS 1,000 or more.')).toBe(true);
 });
 
-test('customer-facing copy never markets the service as escrow (FR-M06-09)', async () => {
+test('"escrow" is allowed in app navigation but still refused in payloads that leave the app', async () => {
   const renderer = await renderApp();
-  const scan = () => {
-    expect(renderedTexts(renderer).filter(text => /escrow/i.test(text))).toEqual([]);
-  };
+  await login(renderer);
 
-  // Sign-up and sign-in first, including the mobile fields added for phone-based accounts.
-  await pressButton(renderer, 'Continue to AirLipa');
-  await pressButton(renderer, 'Create an account');
-  scan();
-  await pressButton(renderer, 'Log in');
-  scan();
-  await pressButton(renderer, 'Sign in with email');
-  scan();
+  // Product decision, 2026-12-25: FR-M06-09 no longer governs in-app navigation, so the dashboard
+  // action and the screen it opens both say Escrow.
+  expect(hasButton(renderer, 'Escrow')).toBe(true);
+  await pressButton(renderer, 'Escrow');
+  expect(showsText(renderer, 'Escrow')).toBe(true);
 
-  await submitCredentials(renderer);
-  await pressButton(renderer, 'See protected payments');
-  scan();
-
-  await pressButton(renderer, 'Start a protected payment');
-  await setField(renderer, 'Amount in Tanzanian shillings', '300000');
-  await pressButton(renderer, 'Review terms and fees');
-  scan();
+  // The ban still applies to anything that leaves the device: the sharing module throws on a
+  // payload containing the word, and that is not a UI convention but the last line of Gate G0.
+  expect(() =>
+    assertSharePayloadSafe({
+      text: `Your escrow payment is ready to review. ${DISCLAIMERS.en}`,
+      uri: 'https://airlipa.app/s/abcdef',
+    }),
+  ).toThrow(/FR-M06-09/);
+  // The approved wording passes the same gate, disclaimer line included (NOTIF-04 requires it).
+  assertSharePayloadSafe({
+    text: `Your protected payment is ready to review. ${DISCLAIMERS.en}`,
+    uri: 'https://airlipa.app/s/abcdef',
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -571,7 +572,7 @@ test('protected payments keep the dominant slot on the dashboard', async () => {
   const renderer = await renderApp();
   await login(renderer);
   // The hero band is the one large card on the screen, above recent activity.
-  expect(hasButton(renderer, 'See protected payments')).toBe(true);
+  expect(hasButton(renderer, 'See escrow payments')).toBe(true);
   expect(containsText(renderer, 'Nothing protected yet')).toBe(true);
   expect(containsText(renderer, 'only after you confirm it arrived')).toBe(true);
 });
@@ -706,16 +707,106 @@ test('the spending line is drawn from the plotted values', async () => {
   );
 });
 
-test('the dashboard tile opens protected payments and never says escrow', async () => {
+test('the dashboard action opens the escrow screen', async () => {
   const renderer = await renderApp();
   await login(renderer);
-  expect(hasButton(renderer, 'Protected payment')).toBe(true);
-  // The architecture document bars the word "escrow" from customer-facing copy: the tile is the
-  // feature, named the way it may be named.
-  expect(hasButton(renderer, 'Escrow')).toBe(false);
-  expect(containsText(renderer, 'Escrow')).toBe(false);
-  await pressButton(renderer, 'Protected payment');
-  expect(containsText(renderer, 'Protected payments')).toBe(true);
+  expect(hasButton(renderer, 'Escrow')).toBe(true);
+  // The label is short now, so the four dock labels no longer wrap to different heights.
+  await pressButton(renderer, 'Escrow');
+  expect(showsText(renderer, 'Escrow')).toBe(true);
+  expect(showsText(renderer, 'Start an escrow payment')).toBe(true);
+});
+
+const DOCK_ACTIONS = ['Add money', 'Escrow', 'Send', 'All services'];
+
+/**
+ * Each element appears twice in a test-renderer tree (the component and the host it renders), so
+ * icon and dock lookups pin to the host node to count real marks rather than tree entries.
+ */
+function hostNodes(renderer: ReactTestRenderer.ReactTestRenderer, testID: string) {
+  return renderer.root.findAll(node => node.props.testID === testID && typeof node.type === 'string');
+}
+
+function actionsIn(node: {findAll: (test: (n: any) => boolean) => any[]}) {
+  return node
+    .findAll(child => child.props.accessibilityRole === 'button' && typeof child.props.onPress === 'function')
+    .map(child => child.props.accessibilityLabel);
+}
+
+function renderedInsideScrollView(node: any): boolean {
+  let current = node.parent;
+  while (current) {
+    if (current.type === ScrollView) {
+      return true;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
+test('the four money actions live in a bottom dock, in order', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  const dock = hostNodes(renderer, 'quick-dock');
+  expect(dock.length).toBe(1);
+  expect(actionsIn(dock[0])).toEqual(DOCK_ACTIONS);
+});
+
+test('every dock label reserves two lines so the chips stay aligned', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  const dock = hostNodes(renderer, 'quick-dock')[0];
+  const labels = dock.findAllByType(Text);
+  expect(labels.length).toBe(4);
+  // None of today's labels wraps, but the reserved box is what stops one long label from pushing
+  // its chip out of line if a label is ever changed.
+  labels.forEach(node => {
+    expect(styleValue(node, 'height')).toBe(24);
+    expect(styleValue(node, 'lineHeight')).toBe(12);
+    expect(node.props.numberOfLines).toBe(2);
+  });
+});
+
+test('the dock is pinned above the tab bar, not inside the scrolling page', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  const dock = hostNodes(renderer, 'quick-dock')[0];
+  // Pinned: it is not part of any scroll view, so it stays on screen while the page moves.
+  expect(renderedInsideScrollView(dock)).toBe(false);
+  // And it sits between the page and the bar: findAll walks the tree in render order.
+  const stacked = renderer.root
+    .findAll(node => ['quick-dock', 'bottom-tabs'].includes(node.props.testID as string))
+    .filter(node => typeof node.type === 'string')
+    .map(node => node.props.testID);
+  expect(stacked).toEqual(['quick-dock', 'bottom-tabs']);
+});
+
+test('the shortcut row under the chart is gone, and no action is offered twice', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  // Removing the tile row must not leave a second copy of an action in the page.
+  DOCK_ACTIONS.forEach(label => {
+    const pressable = renderer.root.findAll(
+      node => node.props.accessibilityLabel === label && typeof node.props.onPress === 'function',
+    );
+    expect(pressable.length).toBe(1);
+    expect(renderedInsideScrollView(pressable[0])).toBe(false);
+  });
+  // The protected-payment band still follows the chart, so the page did not lose its anchor.
+  expect(showsText(renderer, 'PROTECTED NOW')).toBe(true);
+});
+
+test('the dock is Home-only, and its actions navigate', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'All services');
+  expect(hostNodes(renderer, 'quick-dock')).toEqual([]);
+  expect(hasButton(renderer, 'Bill payments')).toBe(true);
+  await pressButton(renderer, 'Home');
+  expect(hostNodes(renderer, 'quick-dock').length).toBe(1);
+  await pressButton(renderer, 'Escrow');
+  expect(showsText(renderer, 'Escrow')).toBe(true);
+  expect(hostNodes(renderer, 'quick-dock')).toEqual([]);
 });
 
 test('dashboard marks are Lucide icons, not placeholder characters', async () => {
