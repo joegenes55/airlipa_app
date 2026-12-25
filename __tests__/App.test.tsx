@@ -193,7 +193,7 @@ test('adds money from a tapped provider and shows a top-up receipt', async () =>
   expect(containsText(renderer, 'M-PESA · +255 754 000 111')).toBe(true);
   // A top-up must have no fee and must not claim to move protected money.
   expect(containsText(renderer, 'TZS 0')).toBe(true);
-  await pressButton(renderer, 'Authorize top-up');
+  await pressButton(renderer, 'Continue');
   await pressButton(renderer, 'Add TZS 50,000');
   expect(showsText(renderer, 'Money added')).toBe(true);
   await pressButton(renderer, 'Back to home');
@@ -270,6 +270,29 @@ test('the confirmation sentence and the fee claims are gone from the top-up scre
   expect(containsText(renderer, 'Your balance updates')).toBe(false);
   expect(containsText(renderer, 'no top-up fee')).toBe(false);
   expect(containsText(renderer, 'No fee')).toBe(false);
+});
+
+test('the review step is a summary and a button, with nothing between them', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Add money');
+  await pressButton(renderer, 'M-PESA');
+  await setField(renderer, 'M-PESA number', '0754 000 111');
+  await pressButton(renderer, 'Continue');
+  expect(containsText(renderer, '2 / 3 · REVIEW')).toBe(true);
+  // The paragraph above the button is gone, and so is the approval verb on the button.
+  expect(containsText(renderer, 'does not touch any protected payment')).toBe(false);
+  expect(containsText(renderer, 'licensed partner')).toBe(false);
+  expect(hasButton(renderer, 'Authorize top-up')).toBe(false);
+  expect(hasButton(renderer, 'Continue')).toBe(true);
+  // What the paragraph was there to reassure is still on screen as facts, not prose.
+  expect(containsText(renderer, 'Amount to add')).toBe(true);
+  expect(containsText(renderer, 'Coming from')).toBe(true);
+  expect(containsText(renderer, 'Wallet after this')).toBe(true);
+  // The PIN step keeps the word where it belongs: as the heading of the step that asks for it.
+  await pressButton(renderer, 'Continue');
+  expect(showsText(renderer, 'Authorize top-up')).toBe(true);
+  expect(containsText(renderer, '3 / 3 · AUTHORIZE')).toBe(true);
 });
 
 test('the provider tiles carry the operator marks, one distinct asset each', async () => {

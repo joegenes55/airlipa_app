@@ -1332,11 +1332,10 @@ function AppContent() {
             ['Wallet after this', `TZS ${(balance + (Number(depositAmount.replace(/\D/g, '')) || 0)).toLocaleString('en-US')}`],
           ]}
         />
-        <Text style={styles.depositNotice}>
-          Adding money does not touch any protected payment. Money you are holding for a purchase
-          stays with the licensed partner, separate from your wallet balance.
-        </Text>
-        <PrimaryButton title="Authorize top-up" onPress={() => setScreen('deposit-confirm')} />
+        {/* The paragraph that used to sit here explained that a top-up cannot touch protected
+            money. The summary above already shows the wallet moving and the fee, and this is the one
+            screen in the app where a sentence between the numbers and the button is pure friction. */}
+        <PrimaryButton title="Continue" onPress={() => setScreen('deposit-confirm')} />
       </>,
       { subtitle: '2 / 3 · REVIEW', onBack: goBack },
     );
@@ -6477,12 +6476,6 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 1.3,
     marginTop: 10,
-  },
-  depositNotice: {
-    color: colors.muted,
-    fontSize: 12,
-    lineHeight: 18,
-    marginTop: 14,
   },
   depositFootnote: {
     color: colors.muted,
