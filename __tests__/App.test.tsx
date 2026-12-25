@@ -172,7 +172,9 @@ test('refuses a top-up below the minimum without changing the balance', async ()
 test('completes a bill payment and shows its receipt', async () => {
   const renderer = await renderApp();
   await login(renderer);
-  await pressButton(renderer, 'Pay bills');
+  // Bills moved off the dashboard: All services -> Bill payments.
+  await pressButton(renderer, 'All services');
+  await pressButton(renderer, 'Bill payments');
   await pressButton(renderer, 'TANESCO - Electricity (LUKU)');
   await pressButton(renderer, 'Fetch bill');
   await pressButton(renderer, 'Continue to confirmation');
@@ -615,8 +617,10 @@ test('the dashboard no longer offers the saved-provider panel', async () => {
   await login(renderer);
   expect(hasButton(renderer, 'Pay TANESCO bill')).toBe(false);
   expect(hasButton(renderer, 'All bill payments')).toBe(false);
-  // Bills are still one tap away from the shortcut row.
-  expect(hasButton(renderer, 'Pay bills')).toBe(true);
+  expect(hasButton(renderer, 'Pay bills')).toBe(false);
+  // Bills are still reachable, one level down.
+  await pressButton(renderer, 'All services');
+  expect(hasButton(renderer, 'Bill payments')).toBe(true);
 });
 
 test('recent activity groups by day and flags unsettled entries', async () => {
@@ -698,4 +702,31 @@ test('the spending line is drawn from the plotted values', async () => {
   expect(styleValue(today, 'top') as number).toBeLessThan(
     styleValue(yesterday, 'top') as number,
   );
+});
+
+test('the dashboard tile opens protected payments and never says escrow', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  expect(hasButton(renderer, 'Protected payment')).toBe(true);
+  // The architecture document bars the word "escrow" from customer-facing copy: the tile is the
+  // feature, named the way it may be named.
+  expect(hasButton(renderer, 'Escrow')).toBe(false);
+  expect(containsText(renderer, 'Escrow')).toBe(false);
+  await pressButton(renderer, 'Protected payment');
+  expect(containsText(renderer, 'Protected payments')).toBe(true);
+});
+
+test('dashboard marks are drawn icons, not glyph characters', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  // Each of the four shortcuts renders an Icon box; no Text node carries the old placeholder.
+  const iconBoxes = renderer.root.findAll(
+    node => node.props.testID === 'icon',
+  );
+  expect(iconBoxes.length).toBeGreaterThan(8);
+  const glyphs = renderer.root
+    .findAllByType(Text)
+    .map(node => node.props.children)
+    .filter(child => typeof child === 'string' && '▤◫☺⌂◉◎♧▦⊞'.includes(child));
+  expect(glyphs).toEqual([]);
 });
