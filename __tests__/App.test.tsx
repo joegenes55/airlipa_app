@@ -6,7 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { Image, Linking, Text } from 'react-native';
+import { Image, Linking, ScrollView, Text } from 'react-native';
 import App, { ICONS } from '../App';
 
 jest.mock('react-native-safe-area-context', () =>
@@ -716,6 +716,98 @@ test('the dashboard tile opens protected payments and never says escrow', async 
   expect(containsText(renderer, 'Escrow')).toBe(false);
   await pressButton(renderer, 'Protected payment');
   expect(containsText(renderer, 'Protected payments')).toBe(true);
+});
+
+const DOCK_ACTIONS = ['Add money', 'Protected payment', 'Send', 'All services'];
+
+/**
+ * Each element appears twice in a test-renderer tree (the component and the host it renders), so
+ * icon and dock lookups pin to the host node to count real marks rather than tree entries.
+ */
+function hostNodes(renderer: ReactTestRenderer.ReactTestRenderer, testID: string) {
+  return renderer.root.findAll(node => node.props.testID === testID && typeof node.type === 'string');
+}
+
+function actionsIn(node: {findAll: (test: (n: any) => boolean) => any[]}) {
+  return node
+    .findAll(child => child.props.accessibilityRole === 'button' && typeof child.props.onPress === 'function')
+    .map(child => child.props.accessibilityLabel);
+}
+
+function renderedInsideScrollView(node: any): boolean {
+  let current = node.parent;
+  while (current) {
+    if (current.type === ScrollView) {
+      return true;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
+test('the four money actions live in a bottom dock, in order', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  const dock = hostNodes(renderer, 'quick-dock');
+  expect(dock.length).toBe(1);
+  expect(actionsIn(dock[0])).toEqual(DOCK_ACTIONS);
+});
+
+test('every dock label reserves two lines so the chips stay aligned', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  const dock = hostNodes(renderer, 'quick-dock')[0];
+  const labels = dock.findAllByType(Text);
+  expect(labels.length).toBe(4);
+  // "Protected payment" wraps to two lines while the others do not: without a fixed box the four
+  // icons would sit at three different heights.
+  labels.forEach(node => {
+    expect(styleValue(node, 'height')).toBe(24);
+    expect(styleValue(node, 'lineHeight')).toBe(12);
+    expect(node.props.numberOfLines).toBe(2);
+  });
+});
+
+test('the dock is pinned above the tab bar, not inside the scrolling page', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  const dock = hostNodes(renderer, 'quick-dock')[0];
+  // Pinned: it is not part of any scroll view, so it stays on screen while the page moves.
+  expect(renderedInsideScrollView(dock)).toBe(false);
+  // And it sits between the page and the bar: findAll walks the tree in render order.
+  const stacked = renderer.root
+    .findAll(node => ['quick-dock', 'bottom-tabs'].includes(node.props.testID as string))
+    .filter(node => typeof node.type === 'string')
+    .map(node => node.props.testID);
+  expect(stacked).toEqual(['quick-dock', 'bottom-tabs']);
+});
+
+test('the shortcut row under the chart is gone, and no action is offered twice', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  // Removing the tile row must not leave a second copy of an action in the page.
+  DOCK_ACTIONS.forEach(label => {
+    const pressable = renderer.root.findAll(
+      node => node.props.accessibilityLabel === label && typeof node.props.onPress === 'function',
+    );
+    expect(pressable.length).toBe(1);
+    expect(renderedInsideScrollView(pressable[0])).toBe(false);
+  });
+  // The protected-payment band still follows the chart, so the page did not lose its anchor.
+  expect(showsText(renderer, 'PROTECTED NOW')).toBe(true);
+});
+
+test('the dock is Home-only, and its actions navigate', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'All services');
+  expect(hostNodes(renderer, 'quick-dock')).toEqual([]);
+  expect(hasButton(renderer, 'Bill payments')).toBe(true);
+  await pressButton(renderer, 'Home');
+  expect(hostNodes(renderer, 'quick-dock').length).toBe(1);
+  await pressButton(renderer, 'Protected payment');
+  expect(showsText(renderer, 'Protected payments')).toBe(true);
+  expect(hostNodes(renderer, 'quick-dock')).toEqual([]);
 });
 
 test('dashboard marks are Lucide icons, not placeholder characters', async () => {

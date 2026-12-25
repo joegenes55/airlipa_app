@@ -1073,25 +1073,6 @@ function AppContent() {
 
         <SpendingChart transactions={transactions} />
 
-        <View style={styles.quickRow}>
-          {[
-            ['deposit', 'Add money', 'deposit-amount', colors.green],
-            ['send', 'Send', 'send-recipient', colors.blue],
-            ['shield', 'Protected payment', 'escrow', colors.clay],
-            ['grid', 'All services', 'more', colors.navy],
-          ].map(([icon, label, target, tint]) => (
-            <Pressable
-              key={label}
-              accessibilityRole="button"
-              accessibilityLabel={label}
-              onPress={() => setScreen(target as Screen)}
-              style={({ pressed }) => [styles.quickTile, pressed && styles.pressed]}>
-              <Icon name={icon} size={22} tone={tint} />
-              <Text style={styles.quickLabel}>{label}</Text>
-            </Pressable>
-          ))}
-        </View>
-
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="See protected payments"
@@ -2597,6 +2578,9 @@ function AppContent() {
     <View style={[styles.app, { paddingTop: photoScreen ? 0 : insets.top }]}>
       <StatusBar barStyle={photoScreen ? 'light-content' : 'dark-content'} />
       {content}
+      {screen === 'home' && currentTab !== null && (
+        <QuickDock onNavigate={target => setScreen(target)} />
+      )}
       {hasBottomTabs && currentTab !== null && (
         <BottomTabs
           active={currentTab}
@@ -4905,6 +4889,46 @@ function transactionReceiptPage(
   );
 }
 
+/**
+ * The four money actions, pinned to the bottom of Home instead of floating in the scroll content.
+ *
+ * They used to be a row of tiles under the spending chart, which meant the most common things a
+ * user does were positioned by where the chart happened to end. Here they are reachable without
+ * scrolling and stay put while the list moves.
+ *
+ * Order is the order of use, and the labels are the same ones the tile row used, so the existing
+ * tests and any muscle memory both carry over. The protected-payment action keeps the customer
+ * wording ("Protected payment", not "Escrow") required by FR-M06-09 while still opening the
+ * escrow screen.
+ */
+function QuickDock({ onNavigate }: { onNavigate: (target: Screen) => void }) {
+  const actions: Array<[string, string, Screen, string, string]> = [
+    ['deposit', 'Add money', 'deposit-amount', colors.green, colors.greenSoft],
+    ['shield', 'Protected payment', 'escrow', colors.clay, colors.claySoft],
+    ['send', 'Send', 'send-recipient', colors.blue, colors.blueSoft],
+    ['grid', 'All services', 'more', colors.navy, colors.inkHairline],
+  ];
+  return (
+    <View testID="quick-dock" style={styles.dock}>
+      {actions.map(([icon, label, target, tint, soft]) => (
+        <Pressable
+          key={label}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          onPress={() => onNavigate(target)}
+          style={({ pressed }) => [styles.dockAction, pressed && styles.pressed]}>
+          <View style={[styles.dockChip, { backgroundColor: soft }]}>
+            <Icon name={icon} size={19} tone={tint} />
+          </View>
+          <Text style={styles.dockLabel} numberOfLines={2}>
+            {label}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
 function BottomTabs({
   active,
   bottomInset,
@@ -4921,7 +4945,9 @@ function BottomTabs({
     ['account', 'user', 'Account'],
   ];
   return (
-    <View style={[styles.bottomTabs, { paddingBottom: Math.max(bottomInset, 8) }]}>
+    <View
+      testID="bottom-tabs"
+      style={[styles.bottomTabs, { paddingBottom: Math.max(bottomInset, 8) }]}>
       {tabs.map(([tab, icon, label]) => (
         <Pressable
           key={tab}
@@ -6119,28 +6145,42 @@ const styles = StyleSheet.create({
 
 
 
-  quickRow: {
+  // The action dock sits directly above the tab bar, so it shares the bar's surface-and-hairline
+  // treatment rather than looking like a card that got stuck to the bottom.
+  // Two pinned bars cost viewport, and this app needs it for the chart and activity list: the dock
+  // is deliberately short (~76dp) so dock plus tab bar stay under 150dp.
+  dock: {
     flexDirection: 'row',
-    gap: 12,
-    marginTop: 14,
-  },
-  quickTile: {
-    flex: 1,
     backgroundColor: colors.surface,
-    borderRadius: 18,
-    paddingVertical: 14,
-    paddingHorizontal: 6,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: 'center',
-    gap: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+    paddingHorizontal: 8,
+    paddingTop: 8,
+    paddingBottom: 6,
+    gap: 4,
   },
-
-  quickLabel: {
+  dockAction: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 4,
+  },
+  dockChip: {
+    width: 34,
+    height: 34,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dockLabel: {
     color: colors.navy,
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '700',
     textAlign: 'center',
+    lineHeight: 12,
+    // Three of the four labels fit one line, "Protected payment" needs two. Reserving both lines
+    // for every label is what keeps the four chips on one baseline - without it the icons sit at
+    // three different heights.
+    height: 24,
   },
   heroBand: {
     flexDirection: 'row',
