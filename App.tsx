@@ -260,6 +260,14 @@ function AppContent() {
   // Starts empty on purpose: the four providers are tap-to-select, so there is no sensible default
   // to pre-type, and a pre-selected one would be a guess about where the user's money lives.
   const [depositProviderKey, setDepositProviderKey] = useState<DepositProviderKey | null>(null);
+  /**
+   * One number per provider, not one shared box: these run on four different networks, so the number
+   * that reaches an M-PESA wallet is not the one that reaches HaloPesa. Switching away and back must
+   * not make the user retype it.
+   */
+  const [providerNumbers, setProviderNumbers] = useState<
+    Partial<Record<DepositProviderKey, string>>
+  >({});
   const [depositError, setDepositError] = useState('');
   const [billProvider, setBillProvider] = useState('TANESCO - Electricity (LUKU)');
   const [billReference, setBillReference] = useState('0420 6812');
@@ -425,6 +433,7 @@ function AppContent() {
   // Resolved once, because three deposit screens all need it: the picker, the review row and the
   // ledger entry must agree on which provider the money came from.
   const depositProvider = DEPOSIT_PROVIDERS.find(item => item.key === depositProviderKey) ?? null;
+  const depositNumber = depositProvider !== null ? providerNumbers[depositProvider.key] ?? '' : '';
 
   let content: ReactNode;
 
@@ -1225,6 +1234,27 @@ function AppContent() {
             setDepositError('');
           }}
         />
+        {/* The label names the provider whose wallet this is, so the field cannot be read as "your
+            AirLipa number" or as the number money is being sent to. It appears with a selection
+            because an unselected provider has no wallet to number. */}
+        {depositProvider === null && (
+          <View style={styles.depositGap} testID="deposit-source-gap" />
+        )}
+        {depositProvider !== null && (
+          <View style={styles.providerNumber} testID="deposit-number-field">
+            <Field
+              keyboardType="phone-pad"
+              label={`${depositProvider.name} number`}
+              onChangeText={value => {
+                const key = depositProvider.key;
+                setProviderNumbers(current => ({ ...current, [key]: value }));
+                setDepositError('');
+              }}
+              placeholder="0754 000 111"
+              value={depositNumber}
+            />
+          </View>
+        )}
         <AmountField
           value={depositAmount}
           onChangeText={value => {
@@ -1257,6 +1287,16 @@ function AppContent() {
               setDepositError('Pick which provider you are adding money from.');
               return;
             }
+            if (depositNumber.trim() === '') {
+              setDepositError(`Enter the ${depositProvider?.name ?? ''} number to top up.`);
+              return;
+            }
+            // Same validator sign-up uses, so a number that cannot receive an SMS here cannot be
+            // typed here either. It accepts 07x/06x, +2557x and the spaced forms.
+            if (!isTanzanianMobile(depositNumber)) {
+              setDepositError('That is not a Tanzanian mobile number. Use 06x or 07x, e.g. 0754 000 111.');
+              return;
+            }
             const amount = Number(depositAmount.replace(/\D/g, '')) || 0;
             if (amount < 1000) {
               setDepositError('Enter an amount of TZS 1,000 or more.');
@@ -1283,7 +1323,12 @@ function AppContent() {
           rows={[
             ['Amount to add', `TZS ${amountText(depositAmount)}`],
             ['Fee', 'TZS 0'],
-            ['Coming from', depositProvider?.name ?? 'Mobile wallet'],
+            [
+              'Coming from',
+              depositProvider !== null
+                ? `${depositProvider.name} · ${formatMsisdn(depositNumber)}`
+                : 'Mobile wallet',
+            ],
             ['Wallet after this', `TZS ${(balance + (Number(depositAmount.replace(/\D/g, '')) || 0)).toLocaleString('en-US')}`],
           ]}
         />
@@ -5273,6 +5318,18 @@ const styles = StyleSheet.create({
   },
   amountPresetTextActive: {
     color: colors.green,
+  },
+  // The tiles answer "where is this coming from" and the card answers "how much". They were sitting
+  // on top of each other. Whichever block follows the tiles now carries the separation itself, so the
+  // gap does not change when a provider is picked - see providerNumber below.
+  depositGap: {
+    height: 22,
+  },
+  providerNumber: {
+    // 16 above keeps the field with the tiles it belongs to; 8 plus the field's own 14 puts 22
+    // between the provider block and the amount card.
+    marginBottom: 8,
+    marginTop: 16,
   },
   providerGrid: {
     flexDirection: 'row',

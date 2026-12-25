@@ -59,6 +59,17 @@ function amountInputField(renderer: ReactTestRenderer.ReactTestRenderer) {
   return input!;
 }
 
+function inputValue(
+  renderer: ReactTestRenderer.ReactTestRenderer,
+  label: string,
+): string {
+  const input = renderer.root
+    .findAllByProps({ accessibilityLabel: label })
+    .find(node => typeof node.props.onChangeText === 'function');
+  expect(input).toBeDefined();
+  return (input!.props.value ?? '') as string;
+}
+
 function hasInput(
   renderer: ReactTestRenderer.ReactTestRenderer,
   label: string,
@@ -172,12 +183,14 @@ test('adds money from a tapped provider and shows a top-up receipt', async () =>
   await login(renderer);
   await pressButton(renderer, 'Add money');
   await pressButton(renderer, 'M-PESA');
+  await setField(renderer, 'M-PESA number', '0754000111');
   await setField(renderer, 'Amount in Tanzanian shillings', '50000');
   await pressButton(renderer, 'Continue');
   expect(containsText(renderer, 'Wallet after this')).toBe(true);
-  // The provider that was tapped is what the summary carries - nothing the user typed.
+  // The provider that was tapped is what the summary carries, together with the wallet number under
+  // it - formatted, not the string the user typed.
   expect(containsText(renderer, 'Coming from')).toBe(true);
-  expect(containsText(renderer, 'M-PESA')).toBe(true);
+  expect(containsText(renderer, 'M-PESA · +255 754 000 111')).toBe(true);
   // A top-up must have no fee and must not claim to move protected money.
   expect(containsText(renderer, 'TZS 0')).toBe(true);
   await pressButton(renderer, 'Authorize top-up');
@@ -195,6 +208,7 @@ test('refuses a top-up below the minimum without changing the balance', async ()
   await login(renderer);
   await pressButton(renderer, 'Add money');
   await pressButton(renderer, 'Airtel Money');
+  await setField(renderer, 'Airtel Money number', '0754 000 111');
   await setField(renderer, 'Amount in Tanzanian shillings', '500');
   await pressButton(renderer, 'Continue');
   expect(containsText(renderer, 'Enter an amount of TZS 1,000 or more')).toBe(true);
@@ -298,6 +312,60 @@ test('the provider tiles carry the operator marks, one distinct asset each', asy
   for (const name of ['Airtel Money', 'M-PESA', 'Mix by YAS', 'HaloPesa']) {
     expect(showsText(renderer, name)).toBe(true);
   }
+});
+
+test('the number asked for belongs to the provider that was picked', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Add money');
+  // No number box until a provider exists - an unselected wallet has no number to ask for.
+  expect(hasInput(renderer, 'M-PESA number')).toBe(false);
+  expect(hasInput(renderer, 'HaloPesa number')).toBe(false);
+
+  await pressButton(renderer, 'M-PESA');
+  expect(hasInput(renderer, 'M-PESA number')).toBe(true);
+  await pressButton(renderer, 'Continue');
+  expect(containsText(renderer, 'Enter the M-PESA number to top up')).toBe(true);
+  expect(containsText(renderer, '2 / 3 · REVIEW')).toBe(false);
+
+  // Rejected before the amount is even looked at, and with the same validator sign-up uses.
+  await setField(renderer, 'M-PESA number', '0123456');
+  await pressButton(renderer, 'Continue');
+  expect(containsText(renderer, 'That is not a Tanzanian mobile number')).toBe(true);
+  expect(containsText(renderer, '2 / 3 · REVIEW')).toBe(false);
+  expect(containsText(renderer, 'Enter an amount of TZS 1,000 or more')).toBe(false);
+
+  // Each provider keeps its own number: these are four networks, not one inbox.
+  await setField(renderer, 'M-PESA number', '0754 000 111');
+  await pressButton(renderer, 'HaloPesa');
+  expect(hasInput(renderer, 'HaloPesa number')).toBe(true);
+  expect(inputValue(renderer, 'HaloPesa number')).toBe('');
+  await setField(renderer, 'HaloPesa number', '0669 222 333');
+  // ...and both survive the round trip. The last assertion cannot read HaloPesa's box while
+  // M-PESA's is on screen, so it goes back for it.
+  await pressButton(renderer, 'M-PESA');
+  expect(inputValue(renderer, 'M-PESA number')).toBe('0754 000 111');
+  await pressButton(renderer, 'HaloPesa');
+  expect(inputValue(renderer, 'HaloPesa number')).toBe('0669 222 333');
+});
+
+test('the provider row is separated from the amount card, before and after a pick', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Add money');
+  // Nothing picked yet: a spacer keeps the tiles off the amount card.
+  const gap = hostNodes(renderer, 'deposit-source-gap');
+  expect(gap.length).toBe(1);
+  expect(styleValue(gap[0], 'height') as number).toBeGreaterThanOrEqual(16);
+
+  // Picked: the number field belongs to the provider block (tight above) and the separation to the
+  // card belongs below it - the field must not end up hugging the card instead of the tiles.
+  await pressButton(renderer, 'M-PESA');
+  expect(hostNodes(renderer, 'deposit-source-gap')).toEqual([]);
+  const field = hostNodes(renderer, 'deposit-number-field')[0];
+  expect(field).toBeDefined();
+  expect(styleValue(field, 'marginTop') as number).toBeGreaterThanOrEqual(12);
+  expect(styleValue(field, 'marginBottom') as number).toBeGreaterThanOrEqual(8);
 });
 
 test('the amount field strips non-digits and shows the grouped value', async () => {
