@@ -1075,7 +1075,7 @@ function AppContent() {
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="See protected payments"
+          accessibilityLabel="See escrow payments"
           onPress={() => setScreen('escrow')}
           style={({ pressed }) => [styles.heroBand, pressed && styles.pressed]}>
           <View style={styles.heroMotif}>
@@ -1619,7 +1619,7 @@ function AppContent() {
         />
         <FeatureRow
           glyph="◇"
-          title="Protected payments"
+          title="Escrow"
           detail="Money held by our licensed partner until you confirm"
           onPress={() => setScreen('escrow')}
         />
@@ -1669,9 +1669,9 @@ function AppContent() {
       item => !['SETTLED', 'CANCELLED', 'EXPIRED'].includes(item.state),
     ).length;
     content = page(
-      'PROTECTED PAYMENTS',
+      'ESCROW',
       <>
-        <Text style={styles.pageTitle}>Protected payments</Text>
+        <Text style={styles.pageTitle}>Escrow</Text>
         <Text style={styles.mutedText}>
           Your money is held by our licensed partner, not the seller, until you confirm
           the deal is done.
@@ -1695,7 +1695,7 @@ function AppContent() {
           </Text>
         </View>
         <PrimaryButton
-          title="Start a protected payment"
+          title="Start an escrow payment"
           onPress={() => {
             setActivePpId(null);
             setEngineMessage('');
@@ -1705,7 +1705,7 @@ function AppContent() {
         <SectionHeading title="Your agreements" />
         {payments.length === 0 && (
           <EmptyState
-            title="No protected payments yet"
+            title="No escrow payments yet"
             message="Start one when you buy from a seller you have not dealt with before."
           />
         )}
@@ -1889,7 +1889,7 @@ function AppContent() {
             />
           </>
         ) : (
-          <EmptyState title="Nothing to show" message="Start a protected payment first." />
+          <EmptyState title="Nothing to show" message="Start an escrow payment first." />
         )}
       </>,
       { onBack: goBack },
@@ -4896,15 +4896,17 @@ function transactionReceiptPage(
  * user does were positioned by where the chart happened to end. Here they are reachable without
  * scrolling and stay put while the list moves.
  *
- * Order is the order of use, and the labels are the same ones the tile row used, so the existing
- * tests and any muscle memory both carry over. The protected-payment action keeps the customer
- * wording ("Protected payment", not "Escrow") required by FR-M06-09 while still opening the
- * escrow screen.
+ * Order is the order of use. The money-holding action reads "Escrow" here: the product decision of
+ * 2026-12-25 lifted FR-M06-09's ban on that word for IN-APP navigation only. The ban still governs
+ * anything that LEAVES the app - validateSharePayload in src/protectedPayment/share.ts rejects a
+ * QR/WhatsApp/SMS payload containing "escrow" outright - so shared contract text and the legal copy
+ * keep saying "protected payment". Do not unify the wording across that boundary without changing
+ * the validator deliberately.
  */
 function QuickDock({ onNavigate }: { onNavigate: (target: Screen) => void }) {
   const actions: Array<[string, string, Screen, string, string]> = [
     ['deposit', 'Add money', 'deposit-amount', colors.green, colors.greenSoft],
-    ['shield', 'Protected payment', 'escrow', colors.clay, colors.claySoft],
+    ['shield', 'Escrow', 'escrow', colors.clay, colors.claySoft],
     ['send', 'Send', 'send-recipient', colors.blue, colors.blueSoft],
     ['grid', 'All services', 'more', colors.navy, colors.inkHairline],
   ];

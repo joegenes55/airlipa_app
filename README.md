@@ -4,10 +4,24 @@ This is a new [**React Native**](https://reactnative.dev) project, bootstrapped 
 
 The app includes onboarding and identity review, a wallet dashboard, bank transfers, withdrawals, bill and government payments, protected payments (conditional settlement) with agreement sharing over QR code, WhatsApp and SMS, transaction history, security, notifications, and profile settings. Interactions use local demo state; authentication and payment-provider services are not connected.
 
-> Terminology: the customer-facing product is a **Protected Payment**. Per the architecture
-> document (FR-M06-09) the commercial term "escrow" is not used in UI copy until regulatory
-> approval; it survives only as an internal identifier (`escrowId`, screen names) and `__tests__`
-> includes a test that scans rendered text for it.
+> **Terminology — updated 2026-12-25, and the boundary matters.**
+>
+> - **In-app navigation says "Escrow"** — the dashboard dock action, the Escrow screen title, the
+>   "Start an escrow payment" action and the More-screen entry. This lifts FR-M06-09's restriction
+>   for navigation on product decision.
+> - **Everything that leaves the device says "Protected Payment"** — shared contract text, QR
+>   captions, WhatsApp/SMS templates, and the legal copy in Account → terms. FR-M06-09 is still
+>   enforced there by code, not convention: `assertSharePayloadSafe()` in
+>   `src/protectedPayment/share.ts` **throws** on any payload containing "escrow" (and on a payload
+>   missing the NOTIF-04 not-proof-of-payment line). Gate G0 has not approved the legal and custody
+>   structure, so a shared artifact must not read as an escrow arrangement.
+> - Explanatory body copy ("your money is held by our licensed partner…") keeps describing the
+>   mechanism rather than naming the product, so it is unaffected either way.
+>
+> The internal identifiers were always escrow-flavoured (`escrowId`, `screen === 'escrow'`) and stay
+> that way — they match the §6.2 terms object in the architecture document. `__tests__/App.test.tsx`
+> pins both halves of this split: navigation must offer "Escrow", and an outbound payload containing
+> it must still be rejected. Do not "make the wording consistent" across that boundary.
 
 ## Install dependencies
 
