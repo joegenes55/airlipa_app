@@ -99,12 +99,21 @@ export function issueShareGrant(input: {
   secret: string;
   issuedAt: string;
   ttlSeconds: number;
+  /** Per-agreement sequence. See the note on `grantId` below. */
+  sequence: number;
 }): ShareGrant {
   const ttl = Math.min(
     Math.max(MIN_GRANT_TTL_SECONDS, Math.floor(input.ttlSeconds)),
     MAX_GRANT_TTL_SECONDS,
   );
-  const grantId = `SHG-${input.terms.humanReference}-${input.channel}-${input.issuedAt}`;
+  /*
+   * The id carries a sequence number, not just the timestamp. Two shares of one agreement issued
+   * in the same instant would otherwise collide, and a duplicated id means the UI renders the same
+   * link twice *and* revokeShareGrant() can no longer say which link it closed — revocation would
+   * silently leave a live token in the wild. The sequence also makes each re-share a distinct
+   * capability, so closing an old QR does not close the new one.
+   */
+  const grantId = `SHG-${input.terms.humanReference}-${input.channel}-${input.issuedAt}-${input.sequence}`;
   return {
     grantId,
     token: deriveToken(

@@ -659,3 +659,42 @@ test('sharing works from every open state and never touches version', () => {
   expect(result.ok).toBe(true);
   expect(engine.get(id)!.version).toBe(before.version);
 });
+
+test('two shares of one agreement are separately revocable', () => {
+  const engine = new ProtectedPaymentEngine();
+  const draft = createPilotDraft(engine);
+  const first = engine.shareAgreement({
+    envelope: envelope(draft, buyerActor, 'send QR'),
+    channel: 'QR',
+    deviceOrSessionEvidence: 'device:buyer',
+  });
+  const funded = engine.get(draft.escrowId)!;
+  // Same instant, same agreement, same channel: the only thing that can separate these is the
+  // sequence in the grant id. If it collides, revoking one link leaves the other live.
+  const second = engine.shareAgreement({
+    envelope: envelope(funded, buyerActor, 'print QR again'),
+    channel: 'QR',
+    deviceOrSessionEvidence: 'device:buyer',
+  });
+
+  expect(first.ok).toBe(true);
+  expect(second.ok).toBe(true);
+  expect(first.grant!.grantId).not.toBe(second.grant!.grantId);
+  expect(first.grant!.token).not.toBe(second.grant!.token);
+
+  const revoked = engine.revokeShareGrant({
+    envelope: envelope(engine.get(draft.escrowId)!, buyerActor, 'close the first QR'),
+    grantId: first.grant!.grantId,
+    deviceOrSessionEvidence: 'device:buyer',
+  });
+  expect(revoked.ok).toBe(true);
+  const after = engine.get(draft.escrowId)!;
+  const closed = after.shareGrants.find(g => g.grantId === first.grant!.grantId)!;
+  const stillOpen = after.shareGrants.find(g => g.grantId === second.grant!.grantId)!;
+  expect(closed.revokedAt).toBeDefined();
+  expect(stillOpen.revokedAt).toBeUndefined();
+  // Still inside its own window: one closed link must not darken the other.
+  const beforeExpiry = new Date(new Date(stillOpen.expiresAt).getTime() - 1000).toISOString();
+  expect(isGrantUsable(stillOpen, beforeExpiry)).toBe(true);
+  expect(isGrantUsable(closed, beforeExpiry)).toBe(false);
+});

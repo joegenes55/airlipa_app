@@ -69,10 +69,10 @@ type Screen =
   | 'send-review'
   | 'send-confirm'
   | 'send-receipt'
-  | 'withdraw-amount'
-  | 'withdraw-review'
-  | 'withdraw-confirm'
-  | 'withdraw-receipt'
+  | 'deposit-amount'
+  | 'deposit-review'
+  | 'deposit-confirm'
+  | 'deposit-receipt'
   | 'bills'
   | 'bill-details'
   | 'bill-review'
@@ -103,14 +103,14 @@ type Screen =
   | 'terms'
   | 'help';
 
-type Tab = 'home' | 'send' | 'withdraw' | 'bills' | 'more';
+type Tab = 'home' | 'payment' | 'message' | 'account';
 
 type Transaction = {
   id: string;
   title: string;
   detail: string;
   amount: number;
-  kind: 'sent' | 'received' | 'bill' | 'withdrawal';
+  kind: 'sent' | 'received' | 'bill' | 'withdrawal' | 'deposit';
   status: string;
   date: string;
 };
@@ -227,9 +227,10 @@ function AppContent() {
   const [transferBank, setTransferBank] = useState('NMB Bank');
   const [transferAccount, setTransferAccount] = useState('0123 4567 890');
   const [transferAmount, setTransferAmount] = useState('75000');
-  const [withdrawAmount, setWithdrawAmount] = useState('80000');
-  const [withdrawDestination, setWithdrawDestination] = useState('NMB Bank');
-  const [withdrawAccount, setWithdrawAccount] = useState('0123 4567 890');
+  const [depositAmount, setDepositAmount] = useState('50000');
+  const [depositSource, setDepositSource] = useState('Tigo Pesa');
+  const [depositReference, setDepositReference] = useState('0754 000 111');
+  const [depositError, setDepositError] = useState('');
   const [billProvider, setBillProvider] = useState('TANESCO - Electricity (LUKU)');
   const [billReference, setBillReference] = useState('0420 6812');
   const [billAmount, setBillAmount] = useState('20000');
@@ -304,10 +305,10 @@ function AppContent() {
       'send-review': 'send-amount',
       'send-confirm': 'send-review',
       'send-receipt': 'home',
-      'withdraw-amount': 'home',
-      'withdraw-review': 'withdraw-amount',
-      'withdraw-confirm': 'withdraw-review',
-      'withdraw-receipt': 'home',
+      'deposit-amount': 'home',
+      'deposit-review': 'deposit-amount',
+      'deposit-confirm': 'deposit-review',
+      'deposit-receipt': 'home',
       'bill-details': 'bills',
       'bill-review': billOrigin === 'government' ? 'government' : 'bill-details',
       'bill-confirm': 'bill-review',
@@ -360,6 +361,11 @@ function AppContent() {
     if (kind === 'sent' || kind === 'bill' || kind === 'withdrawal') {
       setBalance(current => Math.max(0, current - item.amount));
     }
+    if (kind === 'deposit') {
+      // A top-up must move the balance the opposite way to a withdrawal. Same button label,
+      // opposite sign, would be the worst kind of demo bug.
+      setBalance(current => current + item.amount);
+    }
     setSelectedTransaction(item);
     setScreen(receiptScreen);
   };
@@ -370,28 +376,31 @@ function AppContent() {
   const chooseTab = (tab: Tab) => {
     const routes: Record<Tab, Screen> = {
       home: 'home',
-      send: 'send-recipient',
-      withdraw: 'withdraw-amount',
-      bills: 'bills',
-      more: 'more',
+      payment: 'send-recipient',
+      message: 'notifications',
+      account: 'profile',
     };
     setScreen(routes[tab]);
   };
 
+  // One place decides which tab is lit, so a screen can never be orphaned from the bar.
   const currentTab: Tab | null =
     screen === 'home'
       ? 'home'
-      : screen.startsWith('send-')
-        ? 'send'
-        : screen.startsWith('withdraw-')
-          ? 'withdraw'
-          : screen.startsWith('bill-') || screen === 'bills'
-            ? 'bills'
-            : screen === 'more'
-              ? 'more'
-              : screen === 'transactions'
-                ? 'more'
-              : null;
+      : screen.startsWith('send-') ||
+          screen.startsWith('bill-') ||
+          screen === 'bills' ||
+          screen.startsWith('deposit-')
+        ? 'payment'
+        : screen === 'notifications'
+          ? 'message'
+          : screen === 'profile' ||
+              screen === 'security' ||
+              screen === 'transactions' ||
+              screen === 'transaction-detail' ||
+              screen === 'more'
+            ? 'account'
+            : null;
 
   const page = (
     title: string,
@@ -957,13 +966,46 @@ function AppContent() {
       </AuthShell>
     );
   } else if (screen === 'home') {
+    const firstName = fullName.trim().split(/\s+/)[0] || 'there';
+    const initials = fullName
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map(part => part.charAt(0).toUpperCase())
+      .join('');
+    const hour = new Date().getHours();
+    const greeting =
+      hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+    const outflow = transactions
+      .filter(item => item.kind === 'sent' || item.kind === 'bill' || item.kind === 'withdrawal')
+      .reduce((total, item) => total + item.amount, 0);
+    const inflow = transactions
+      .filter(item => item.kind === 'received' || item.kind === 'deposit')
+      .reduce((total, item) => total + item.amount, 0);
+    const byKind = [
+      ['Sent', transactions.filter(i => i.kind === 'sent').reduce((t, i) => t + i.amount, 0), colors.blue],
+      ['Bills', transactions.filter(i => i.kind === 'bill').reduce((t, i) => t + i.amount, 0), colors.clay],
+      ['Withdrawn', transactions.filter(i => i.kind === 'withdrawal').reduce((t, i) => t + i.amount, 0), colors.green],
+    ] as Array<[string, number, string]>;
+    const protectedPayments = engine.list().filter(
+      item => !['SETTLED', 'CANCELLED', 'EXPIRED'].includes(item.state),
+    );
+    const held = protectedPayments.reduce(
+      (total, item) => total + item.allocations.unallocatedProtected,
+      0,
+    );
+    const lastFour = (phoneNumber.match(/\d/g) ?? []).slice(-4).join('');
+
     content = page(
       'airlipa',
       <>
-        <View style={styles.greetingRow}>
-          <View>
-            <Text style={styles.pageTitle}>Habari, Neema</Text>
-            <Text style={styles.mutedText}>Welcome back to your wallet</Text>
+        <View style={styles.homeHeader}>
+          <View style={styles.homeAvatar}>
+            <Text style={styles.homeAvatarText}>{initials || 'AL'}</Text>
+          </View>
+          <View style={styles.homeGreeting}>
+            <Text style={styles.homeKicker}>{greeting}</Text>
+            <Text style={styles.homeName}>Habari, {firstName}</Text>
           </View>
           <RoundButton
             label="Notifications"
@@ -971,78 +1013,142 @@ function AppContent() {
             onPress={() => setScreen('notifications')}
           />
         </View>
-        <View style={styles.balanceCard}>
-          <View style={styles.cardTopRow}>
-            <Text style={styles.balanceLabel}>TOTAL WALLET BALANCE</Text>
+
+        <View style={styles.walletPanel}>
+          <View style={styles.walletSheen} />
+          <View style={styles.walletTopRow}>
+            <View>
+              <Text style={styles.walletLabel}>WALLET</Text>
+              <Text style={styles.walletOwner}>{fullName}</Text>
+            </View>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={showBalance ? 'Hide balance' : 'Show balance'}
-              onPress={() => setShowBalance(value => !value)}>
-              <Text style={styles.balanceEye}>{showBalance ? '◉' : '◎'}</Text>
+              onPress={() => setShowBalance(value => !value)}
+              style={styles.walletToggle}>
+              <Text style={styles.walletToggleGlyph}>{showBalance ? '◉' : '◎'}</Text>
             </Pressable>
           </View>
-          <Text style={styles.balanceAmount}>
+          <Text style={styles.walletAmount}>
             {showBalance ? `TZS ${balance.toLocaleString('en-US')}` : 'TZS ••••••'}
           </Text>
-          <Text style={styles.balanceCaption}>Available balance</Text>
-        </View>
-        <SectionHeading title="Quick actions" />
-        <View style={styles.actionGrid}>
-          <Shortcut glyph="↗" label="Send money" onPress={() => setScreen('send-recipient')} />
-          <Shortcut glyph="↓" label="Withdraw" onPress={() => setScreen('withdraw-amount')} />
-          <Shortcut glyph="▣" label="Pay bills" onPress={() => setScreen('bills')} />
-          <Shortcut glyph="◇" label="Protected payments" onPress={() => setScreen('escrow')} />
-        </View>
-        {(() => {
-          const payments = engine.list();
-          const focus = payments.find(
-            item => !['SETTLED', 'CANCELLED', 'EXPIRED'].includes(item.state),
-          );
-          if (focus === undefined) {
-            return (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Start a protected payment"
-                onPress={() => {
-                  setActivePpId(null);
-                  setScreen('escrow-create');
-                }}
-                style={styles.ppEmptyPitch}>
-                <Text style={styles.ppEmptyPitchTitle}>Protect your next purchase</Text>
-                <Text style={styles.ppEmptyPitchBody}>
-                  The seller gets paid only after you confirm the deal went through.
+          <View style={styles.walletMetaRow}>
+            <Text style={styles.walletMask}>Wallet ···· {lastFour || '0000'}</Text>
+            <View style={styles.walletChips}>
+              <View style={styles.walletChip}>
+                <Text style={styles.walletChipText}>TZS</Text>
+              </View>
+              <View style={styles.walletChip}>
+                <Text style={styles.walletChipText}>
+                  {protectedPayments.length} PROTECTED
                 </Text>
-                <Text style={styles.ppEmptyPitchCta}>START A PROTECTED PAYMENT →</Text>
-              </Pressable>
-            );
-          }
-          const held = focus.allocations.unallocatedProtected;
-          return (
+              </View>
+            </View>
+          </View>
+        </View>
+
+        <View style={styles.homeCardRow}>
+          <View style={[styles.homePanel, styles.homePanelWide]}>
+            <Text style={styles.homePanelTitle}>Spending</Text>
+            <Text style={styles.homePanelSub}>Across your recent activity</Text>
+            <Text style={styles.spendTotal}>TZS {outflow.toLocaleString('en-US')}</Text>
+            <View style={styles.spendBars}>
+              {byKind.map(([label, amount, tint]) => (
+                <View key={label} style={styles.spendBarRow}>
+                  <View
+                    style={[
+                      styles.spendBar,
+                      {
+                        backgroundColor: tint,
+                        width: 12 + Math.min(96, Math.round((amount / Math.max(1, outflow)) * 96)),
+                      },
+                    ]}
+                  />
+                  <Text style={styles.spendBarLabel}>
+                    {label} · {amount.toLocaleString('en-US')}
+                  </Text>
+                </View>
+              ))}
+            </View>
+            <Text style={styles.spendInNote}>TZS {inflow.toLocaleString('en-US')} came in</Text>
+          </View>
+
+          <View style={[styles.homePanel, styles.homePanelNarrow]}>
+            <Text style={styles.homePanelTitle}>Pay regularly</Text>
+            <Text style={styles.homePanelSub}>Saved providers</Text>
+            <View style={styles.payTileRow}>
+              {[
+                ['T', 'TANESCO'],
+                ['W', 'DAWASA'],
+                ['A', 'Airtime'],
+                ['TV', 'Television'],
+              ].map(([mark, name]) => (
+                <Pressable
+                  key={name}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Pay ${name} bill`}
+                  onPress={() => setScreen('bills')}
+                  style={styles.payTile}>
+                  <Text style={styles.payTileGlyph}>{mark}</Text>
+                </Pressable>
+              ))}
+            </View>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Open protected payment ${focus.humanReference}`}
-              onPress={() => {
-                setActivePpId(focus.escrowId);
-                setShareSheet(current => ({ ...current, issued: null, note: '' }));
-                setScreen('escrow-active');
-              }}
-              style={styles.ppFocusCard}>
-              <View style={styles.ppFocusTop}>
-                <Text style={styles.ppFocusKicker}>PROTECTED NOW</Text>
-                <Text style={styles.ppFocusState}>{stageFor(focus.state).label.toUpperCase()}</Text>
-              </View>
-              <Text style={styles.ppFocusAmount}>
-                TZS {held.toLocaleString('en-US')}
-              </Text>
-              <Text style={styles.ppFocusTitle} numberOfLines={1}>
-                {focus.terms.orderSnapshot.items[0]?.label ?? 'Protected payment'}
-              </Text>
-              <Text style={styles.ppFocusNote} numberOfLines={2}>
-                {customerStatusLine(focus, 'BUYER')}
-              </Text>
+              accessibilityLabel="All bill payments"
+              onPress={() => setScreen('bills')}
+              style={styles.payMore}>
+              <Text style={styles.payMoreText}>ALL BILLS →</Text>
             </Pressable>
-          );
-        })()}
+          </View>
+        </View>
+
+        <View style={styles.quickRow}>
+          {[
+            ['↓', 'Add money', 'deposit-amount'],
+            ['↗', 'Send', 'send-recipient'],
+            ['▣', 'Pay bills', 'bills'],
+            ['⊞', 'All services', 'more'],
+          ].map(([glyph, label, target]) => (
+            <Pressable
+              key={label}
+              accessibilityRole="button"
+              accessibilityLabel={label}
+              onPress={() => setScreen(target as Screen)}
+              style={({ pressed }) => [styles.quickTile, pressed && styles.pressed]}>
+              <Text style={styles.quickGlyph}>{glyph}</Text>
+              <Text style={styles.quickLabel}>{label}</Text>
+            </Pressable>
+          ))}
+        </View>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="See protected payments"
+          onPress={() => setScreen('escrow')}
+          style={({ pressed }) => [styles.heroBand, pressed && styles.pressed]}>
+          <View style={styles.heroMotif}>
+            <View style={styles.heroRing} />
+            <View style={styles.heroRingInner}>
+              <Text style={styles.heroGlyph}>◇</Text>
+            </View>
+          </View>
+          <View style={styles.heroCopy}>
+            <Text style={styles.heroKicker}>PROTECTED NOW</Text>
+            <Text style={styles.heroTitle}>
+              {held > 0 ? `TZS ${held.toLocaleString('en-US')}` : 'Nothing protected yet'}
+            </Text>
+            <Text style={styles.heroBody}>
+              {held > 0
+                ? 'Held by our licensed partner. Released only when you confirm the deal went through.'
+                : 'Pay for a purchase only after you confirm it arrived. That is what protection does.'}
+            </Text>
+            <Text style={styles.heroCta}>
+              {held > 0 ? 'SEE YOUR PROTECTED PAYMENTS →' : 'START A PROTECTED PAYMENT →'}
+            </Text>
+          </View>
+        </Pressable>
+
         <SectionHeading
           title="Recent activity"
           action="See all"
@@ -1058,19 +1164,6 @@ function AppContent() {
             }}
           />
         ))}
-        <SectionHeading title="Explore AirLipa" />
-        <FeatureRow
-          glyph="◷"
-          title="Transactions"
-          detail="View your account activity"
-          onPress={() => setScreen('transactions')}
-        />
-        <FeatureRow
-          glyph="⚙"
-          title="Your profile"
-          detail="Personal details and preferences"
-          onPress={() => setScreen('profile')}
-        />
       </>,
       {
         subtitle: 'YOUR WALLET',
@@ -1198,59 +1291,99 @@ function AppContent() {
       () => setScreen('home'),
       () => setScreen('transactions'),
     );
-  } else if (screen === 'withdraw-amount') {
+  } else if (screen === 'deposit-amount') {
     content = page(
-      'WITHDRAWAL',
+      'ADD MONEY',
       <>
-        <Text style={styles.pageTitle}>Withdrawal amount</Text>
-        <Text style={styles.mutedText}>Choose where you'd like to receive your money.</Text>
-        <AmountField value={withdrawAmount} onChangeText={setWithdrawAmount} />
-        <Field
-          label="Bank or mobile wallet"
-          value={withdrawDestination}
-          onChangeText={setWithdrawDestination}
+        <Text style={styles.pageTitle}>Add money to your wallet</Text>
+        <Text style={styles.mutedText}>
+          Choose the account the money comes from. Your balance updates once the provider
+          confirms it.
+        </Text>
+        <AmountField
+          value={depositAmount}
+          onChangeText={value => {
+            setDepositAmount(value);
+            setDepositError('');
+          }}
+          note="No fee to add money from your own account."
         />
         <Field
-          label="Account number"
-          value={withdrawAccount}
-          onChangeText={setWithdrawAccount}
-          keyboardType="number-pad"
+          label="Money from"
+          value={depositSource}
+          onChangeText={setDepositSource}
         />
+        <Field
+          label="Account or mobile number"
+          value={depositReference}
+          onChangeText={setDepositReference}
+          keyboardType="phone-pad"
+        />
+        {depositError !== '' && (
+          <Text accessibilityRole="alert" style={styles.errorMessage}>
+            {depositError}
+          </Text>
+        )}
         <InfoBanner
-          title="Withdrawal fee"
-          message="A fee of TZS 1,200 will be shown in your review before you confirm."
+          title="How long it takes"
+          message="Mobile money usually lands in under a minute. Bank transfers can take until the next business day."
         />
-        <PrimaryButton title="Continue to review" onPress={() => setScreen('withdraw-review')} />
+        <PrimaryButton
+          title="Continue to review"
+          onPress={() => {
+            const amount = Number(depositAmount.replace(/\D/g, '')) || 0;
+            if (amount < 1000) {
+              setDepositError('Enter an amount of TZS 1,000 or more.');
+              return;
+            }
+            if (amount > 5_000_000) {
+              setDepositError('Single top-ups are limited to TZS 5,000,000. Try a smaller amount.');
+              return;
+            }
+            if (depositReference.trim() === '') {
+              setDepositError('Tell us which account the money comes from.');
+              return;
+            }
+            setDepositError('');
+            setScreen('deposit-review');
+          }}
+        />
       </>,
       { subtitle: '1 / 3 · AMOUNT', onBack: goBack },
     );
-  } else if (screen === 'withdraw-review') {
+  } else if (screen === 'deposit-review') {
     content = page(
-      'WITHDRAWAL',
+      'ADD MONEY',
       <>
-        <StepLabel step="2" total="3" label="Review withdrawal" />
-        <Text style={styles.pageTitle}>Review withdrawal</Text>
+        <StepLabel step="2" total="3" label="Review top-up" />
+        <Text style={styles.pageTitle}>Review top-up</Text>
         <SummaryCard
           rows={[
-            ['Withdrawal amount', `TZS ${amountText(withdrawAmount)}`],
-            ['Fee', 'TZS 1,200'],
-            ['Destination', `${withdrawDestination} · ${withdrawAccount}`],
-            ['Estimated arrival', 'Within a few minutes'],
+            ['Amount to add', `TZS ${amountText(depositAmount)}`],
+            ['Fee', 'TZS 0'],
+            ['Coming from', `${depositSource} · ${depositReference}`],
+            ['Wallet after this', `TZS ${(balance + (Number(depositAmount.replace(/\D/g, '')) || 0)).toLocaleString('en-US')}`],
           ]}
         />
-        <PrimaryButton title="Review withdrawal" onPress={() => setScreen('withdraw-confirm')} />
+        <Text style={styles.depositNotice}>
+          Adding money does not touch any protected payment. Money you are holding for a purchase
+          stays with the licensed partner, separate from your wallet balance.
+        </Text>
+        <PrimaryButton title="Authorize top-up" onPress={() => setScreen('deposit-confirm')} />
       </>,
       { subtitle: '2 / 3 · REVIEW', onBack: goBack },
     );
-  } else if (screen === 'withdraw-confirm') {
+  } else if (screen === 'deposit-confirm') {
     content = page(
-      'WITHDRAWAL',
+      'ADD MONEY',
       <>
         <View style={styles.lockBadge}>
           <Text style={styles.badgeGlyph}>▣</Text>
         </View>
-        <Text style={styles.pageTitle}>Authorize withdrawal</Text>
-        <Text style={styles.mutedText}>Enter your PIN to authorize this withdrawal.</Text>
+        <Text style={styles.pageTitle}>Authorize top-up</Text>
+        <Text style={styles.mutedText}>
+          Enter your PIN to approve this. Nothing is added until the provider confirms it.
+        </Text>
         <Field
           label="AirLipa PIN"
           value={password}
@@ -1260,25 +1393,29 @@ function AppContent() {
           secureTextEntry
         />
         <PrimaryButton
-          title="Review withdrawal"
+          title={`Add TZS ${amountText(depositAmount)}`}
           onPress={() =>
             addTransaction(
-              'Wallet withdrawal',
-              withdrawDestination,
-              withdrawAmount,
-              'withdrawal',
-              'withdraw-receipt',
+              'Wallet top-up',
+              depositSource,
+              depositAmount,
+              'deposit',
+              'deposit-receipt',
             )
           }
         />
+        <Text style={styles.depositFootnote}>
+          In this prototype no provider is charged and no money moves — the balance change is local
+          demo state.
+        </Text>
       </>,
       { subtitle: '3 / 3 · AUTHORIZE', onBack: goBack },
     );
-  } else if (screen === 'withdraw-receipt') {
+  } else if (screen === 'deposit-receipt') {
     content = transactionReceiptPage(
       page,
       selectedTransaction,
-      'Withdrawal successful',
+      'Money added',
       () => setScreen('home'),
       () => setScreen('transactions'),
     );
@@ -1499,7 +1636,11 @@ function AppContent() {
         <View style={styles.receiptAmount}>
           <Text style={styles.mutedText}>{selectedTransaction.title}</Text>
           <Text style={styles.amountLarge}>
-            {selectedTransaction.kind === 'received' ? '+' : '-'} TZS{' '}
+            {selectedTransaction.kind === 'received' ||
+            selectedTransaction.kind === 'deposit'
+              ? '+'
+              : '-'}{' '}
+            TZS{' '}
             {selectedTransaction.amount.toLocaleString('en-US')}
           </Text>
           <StatusBadge status={selectedTransaction.status} />
@@ -2453,7 +2594,7 @@ function AppContent() {
         <Text style={styles.pageTitle}>How can we help?</Text>
         <Text style={styles.mutedText}>Find answers or get in touch with our support team.</Text>
         <FeatureRow glyph="↗" title="Payments and transfers" detail="Help with a payment or transfer" onPress={() => setScreen('transactions')} />
-        <FeatureRow glyph="▣" title="Wallet and withdrawals" detail="Balance, deposits and withdrawals" onPress={() => setScreen('wallet')} />
+        <FeatureRow glyph="▣" title="Wallet and beneficiaries" detail="Balance, saved payees and payment methods" onPress={() => setScreen('wallet')} />
         <FeatureRow glyph="♧" title="Account and security" detail="Sign-in, PIN and account access" onPress={() => setScreen('security')} />
         <InfoBanner
           title="Support hours"
@@ -2465,7 +2606,17 @@ function AppContent() {
     );
   }
 
-  const hasBottomTabs = ['home', 'transactions', 'bills', 'more'].includes(screen);
+  // The bar is shown on every screen that one of the four tabs can land on, so it never
+  // disappears mid-journey and leaves the user without a way back to Home.
+  const hasBottomTabs = [
+    'home',
+    'notifications',
+    'profile',
+    'security',
+    'transactions',
+    'bills',
+    'more',
+  ].includes(screen);
   const photoScreen = screen === 'splash' || screen === 'welcome';
 
   return (
@@ -2818,9 +2969,11 @@ function Field({
 function AmountField({
   value,
   onChangeText,
+  note,
 }: {
   value: string;
   onChangeText: (value: string) => void;
+  note?: string;
 }) {
   return (
     <View style={styles.amountField}>
@@ -2837,7 +2990,7 @@ function AmountField({
           value={value}
         />
       </View>
-      <Text style={styles.helperText}>Available balance: TZS 482,500</Text>
+      <Text style={styles.helperText}>{note ?? 'Available balance: TZS 482,500'}</Text>
     </View>
   );
 }
@@ -2941,29 +3094,6 @@ function StepLabel({
   );
 }
 
-function Shortcut({
-  glyph,
-  label,
-  onPress,
-}: {
-  glyph: string;
-  label: string;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={onPress}
-      style={({ pressed }) => [styles.shortcut, pressed && styles.pressed]}>
-      <View style={styles.shortcutIcon}>
-        <Text style={styles.shortcutGlyph}>{glyph}</Text>
-      </View>
-      <Text style={styles.shortcutLabel}>{label}</Text>
-    </Pressable>
-  );
-}
-
 function FeatureRow({
   glyph,
   title,
@@ -3008,15 +3138,17 @@ function TransactionRow({
   transaction: Transaction;
   onPress: () => void;
 }) {
-  const received = transaction.kind === 'received';
+  const received = transaction.kind === 'received' || transaction.kind === 'deposit';
   const glyph =
     transaction.kind === 'bill'
       ? '▣'
       : transaction.kind === 'withdrawal'
-        ? '↓'
-        : received
-          ? '↙'
-          : '↗';
+        ? '↑'
+        : transaction.kind === 'deposit'
+          ? '↓'
+          : received
+            ? '↙'
+            : '↗';
   return (
     <Pressable
       accessibilityRole="button"
@@ -4217,10 +4349,9 @@ function BottomTabs({
 }) {
   const tabs: Array<[Tab, string, string]> = [
     ['home', '⌂', 'Home'],
-    ['send', '↗', 'Send'],
-    ['withdraw', '↓', 'Withdraw'],
-    ['bills', '▣', 'Bills'],
-    ['more', '•••', 'More'],
+    ['payment', '▤', 'Payment'],
+    ['message', '◫', 'Message'],
+    ['account', '☺', 'Account'],
   ];
   return (
     <View style={[styles.bottomTabs, { paddingBottom: Math.max(bottomInset, 8) }]}>
@@ -4527,12 +4658,7 @@ const styles = StyleSheet.create({
     color: colors.navy,
     fontSize: 19,
   },
-  balanceCard: {
-    borderRadius: 16,
-    backgroundColor: colors.blue,
-    padding: 18,
-    marginBottom: 22,
-  },
+
   cardTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -4577,35 +4703,10 @@ const styles = StyleSheet.create({
     gap: 10,
     marginBottom: 15,
   },
-  shortcut: {
-    width: '48%',
-    minHeight: 92,
-    backgroundColor: colors.surface,
-    borderRadius: 13,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 12,
-    justifyContent: 'center',
-  },
-  shortcutIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 12,
-    backgroundColor: colors.blueSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 8,
-  },
-  shortcutGlyph: {
-    color: colors.blue,
-    fontSize: 19,
-    fontWeight: '700',
-  },
-  shortcutLabel: {
-    color: colors.navy,
-    fontSize: 12,
-    fontWeight: '600',
-  },
+
+
+
+
   featureRow: {
     minHeight: 64,
     flexDirection: 'row',
@@ -5340,6 +5441,317 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 18,
     marginTop: 4,
+  },
+  // --- Home dashboard (card-led layout) ---
+  homeHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 6,
+  },
+  homeAvatar: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: colors.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  homeAvatarText: {
+    color: colors.surface,
+    fontSize: 15,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  homeGreeting: {
+    flex: 1,
+  },
+  homeKicker: {
+    color: colors.muted,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  homeName: {
+    color: colors.navy,
+    fontSize: 18,
+    fontWeight: '800',
+    letterSpacing: -0.2,
+    marginTop: 1,
+  },
+  walletPanel: {
+    backgroundColor: colors.blueDark,
+    borderRadius: 24,
+    padding: 20,
+    marginTop: 16,
+    overflow: 'hidden',
+  },
+  /*
+   * React Native core has no LinearGradient and I am not adding a native module for this, so the
+   * reference's gradient card is built from two translucent overlays instead of a fake CSS value.
+   */
+  walletSheen: {
+    position: 'absolute',
+    top: -70,
+    right: -60,
+    width: 230,
+    height: 230,
+    borderRadius: 115,
+    backgroundColor: 'rgba(255,255,255,0.10)',
+  },
+  walletTopRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+  },
+  walletLabel: {
+    color: 'rgba(255,255,255,0.66)',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.8,
+  },
+  walletOwner: {
+    color: colors.surface,
+    fontSize: 16,
+    fontWeight: '700',
+    marginTop: 4,
+  },
+  walletToggle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  walletToggleGlyph: {
+    color: colors.surface,
+    fontSize: 15,
+  },
+  walletAmount: {
+    color: colors.surface,
+    fontSize: 32,
+    fontWeight: '800',
+    letterSpacing: -0.8,
+    marginTop: 22,
+  },
+  walletMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 16,
+  },
+  walletMask: {
+    color: 'rgba(255,255,255,0.72)',
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.6,
+  },
+  walletChips: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  walletChip: {
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    borderRadius: 999,
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+  },
+  walletChipText: {
+    color: colors.surface,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+  },
+  homeCardRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 14,
+  },
+  homePanel: {
+    backgroundColor: colors.surface,
+    borderRadius: 20,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  homePanelWide: {
+    flex: 1.25,
+  },
+  homePanelNarrow: {
+    flex: 1,
+  },
+  homePanelTitle: {
+    color: colors.navy,
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  homePanelSub: {
+    color: colors.muted,
+    fontSize: 11,
+    marginTop: 2,
+  },
+  spendTotal: {
+    color: colors.ink,
+    fontSize: 22,
+    fontWeight: '800',
+    letterSpacing: -0.4,
+    marginTop: 12,
+  },
+  spendBars: {
+    marginTop: 12,
+  },
+  spendBarRow: {
+    marginBottom: 8,
+  },
+  spendBar: {
+    height: 6,
+    borderRadius: 3,
+  },
+  spendBarLabel: {
+    color: colors.muted,
+    fontSize: 10,
+    marginTop: 4,
+  },
+  spendInNote: {
+    color: colors.green,
+    fontSize: 11,
+    fontWeight: '700',
+    marginTop: 6,
+  },
+  payTileRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginTop: 14,
+  },
+  payTile: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.cream,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: colors.creamDeep,
+  },
+  payTileGlyph: {
+    color: colors.navy,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  payMore: {
+    marginTop: 12,
+  },
+  payMoreText: {
+    color: colors.blue,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.2,
+  },
+  quickRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 14,
+  },
+  quickTile: {
+    flex: 1,
+    backgroundColor: colors.surface,
+    borderRadius: 18,
+    paddingVertical: 14,
+    paddingHorizontal: 6,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    gap: 8,
+  },
+  quickGlyph: {
+    color: colors.blue,
+    fontSize: 19,
+    fontWeight: '800',
+  },
+  quickLabel: {
+    color: colors.navy,
+    fontSize: 11,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  heroBand: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.ink,
+    borderRadius: 22,
+    padding: 18,
+    marginTop: 14,
+    gap: 16,
+  },
+  heroMotif: {
+    width: 62,
+    height: 62,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroRing: {
+    position: 'absolute',
+    width: 62,
+    height: 62,
+    borderRadius: 31,
+    borderWidth: 1,
+    borderColor: 'rgba(217,164,65,0.45)',
+  },
+  heroRingInner: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: colors.clay,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroGlyph: {
+    color: colors.surface,
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  heroCopy: {
+    flex: 1,
+  },
+  heroKicker: {
+    color: colors.gold,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.6,
+  },
+  heroTitle: {
+    color: colors.surface,
+    fontSize: 20,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+    marginTop: 4,
+  },
+  heroBody: {
+    color: colors.whiteSoft,
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 5,
+  },
+  heroCta: {
+    color: colors.gold,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.3,
+    marginTop: 10,
+  },
+  depositNotice: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 14,
+  },
+  depositFootnote: {
+    color: colors.muted,
+    fontSize: 11,
+    lineHeight: 16,
+    marginTop: 12,
+    textAlign: 'center',
   },
   // --- Protected Payment (engine-driven) ---
   ppEmptyPitch: {
