@@ -11,6 +11,8 @@ jest.mock('react-native-safe-area-context', () =>
   require('react-native-safe-area-context/jest/mock').default,
 );
 
+jest.useFakeTimers();
+
 async function renderApp() {
   let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
   await ReactTestRenderer.act(() => {
@@ -32,10 +34,40 @@ async function pressButton(
   });
 }
 
+async function setField(
+  renderer: ReactTestRenderer.ReactTestRenderer,
+  label: string,
+  value: string,
+) {
+  const input = renderer.root
+    .findAllByProps({ accessibilityLabel: label })
+    .find(node => typeof node.props.onChangeText === 'function');
+  expect(input).toBeDefined();
+  await ReactTestRenderer.act(() => {
+    input!.props.onChangeText(value);
+  });
+}
+
 function showsText(renderer: ReactTestRenderer.ReactTestRenderer, text: string) {
   return renderer.root
     .findAllByType(Text)
     .some(node => node.props.children === text);
+}
+
+async function goToLogin(renderer: ReactTestRenderer.ReactTestRenderer) {
+  await pressButton(renderer, 'Continue to AirLipa');
+  await pressButton(renderer, 'I already have an account');
+}
+
+async function completeRegistration(renderer: ReactTestRenderer.ReactTestRenderer) {
+  await pressButton(renderer, 'Create an account');
+  await setField(renderer, 'Password', 'password123');
+  await setField(renderer, 'Confirm password', 'password123');
+  await pressButton(renderer, 'Create account');
+  for (let index = 1; index <= 6; index += 1) {
+    await setField(renderer, `Verification code digit ${index}`, '1');
+  }
+  await pressButton(renderer, 'Verify email');
 }
 
 test('renders correctly', async () => {
@@ -44,13 +76,17 @@ test('renders correctly', async () => {
 
 test('opens email verification from account setup', async () => {
   const renderer = await renderApp();
-  await pressButton(renderer, 'Verify email');
-  expect(showsText(renderer, 'Verify your email')).toBe(true);
+  await pressButton(renderer, 'Continue to AirLipa');
+  await pressButton(renderer, 'Create an account');
+  await setField(renderer, 'Password', 'password123');
+  await setField(renderer, 'Confirm password', 'password123');
+  await pressButton(renderer, 'Create account');
+  expect(showsText(renderer, 'Check your inbox')).toBe(true);
 });
 
 test('logs in and opens the wallet dashboard', async () => {
   const renderer = await renderApp();
-  await pressButton(renderer, 'Go to login');
+  await goToLogin(renderer);
   await pressButton(renderer, 'Log in');
   expect(showsText(renderer, 'Habari, Neema')).toBe(true);
   expect(showsText(renderer, 'TZS 482,500')).toBe(true);
@@ -58,8 +94,8 @@ test('logs in and opens the wallet dashboard', async () => {
 
 test('completes identity review and returns to login', async () => {
   const renderer = await renderApp();
-  await pressButton(renderer, 'Go to login');
-  await pressButton(renderer, 'Create an account');
+  await goToLogin(renderer);
+  await completeRegistration(renderer);
   expect(showsText(renderer, 'Verify your identity')).toBe(true);
   await pressButton(renderer, 'Submit for verification');
   expect(showsText(renderer, 'Verification in review')).toBe(true);
@@ -70,7 +106,7 @@ test('completes identity review and returns to login', async () => {
 
 test('sends a transfer through review and confirmation', async () => {
   const renderer = await renderApp();
-  await pressButton(renderer, 'Go to login');
+  await goToLogin(renderer);
   await pressButton(renderer, 'Log in');
   await pressButton(renderer, 'Send money');
   await pressButton(renderer, 'Continue');
@@ -82,7 +118,7 @@ test('sends a transfer through review and confirmation', async () => {
 
 test('completes a withdrawal and shows its receipt', async () => {
   const renderer = await renderApp();
-  await pressButton(renderer, 'Go to login');
+  await goToLogin(renderer);
   await pressButton(renderer, 'Log in');
   await pressButton(renderer, 'Withdraw');
   await pressButton(renderer, 'Continue to review');
@@ -93,7 +129,7 @@ test('completes a withdrawal and shows its receipt', async () => {
 
 test('completes a bill payment and shows its receipt', async () => {
   const renderer = await renderApp();
-  await pressButton(renderer, 'Go to login');
+  await goToLogin(renderer);
   await pressButton(renderer, 'Log in');
   await pressButton(renderer, 'Pay bills');
   await pressButton(renderer, 'TANESCO - Electricity (LUKU)');
