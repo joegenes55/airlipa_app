@@ -128,7 +128,6 @@ type Screen =
   | 'terms'
   | 'help';
 
-type Tab = 'home' | 'payment' | 'message' | 'account';
 
 type Transaction = {
   id: string;
@@ -347,7 +346,7 @@ function AppContent() {
       transactions: 'home',
       'transaction-detail': 'transactions',
       more: 'home',
-      escrow: 'more',
+      escrow: 'home',
       'escrow-create': 'escrow',
       'escrow-terms': 'escrow-create',
       'escrow-review': 'escrow-terms',
@@ -356,11 +355,11 @@ function AppContent() {
       'escrow-ledger': 'escrow-active',
       'escrow-share': 'escrow-active',
       'escrow-verify': 'escrow-share',
-      security: 'more',
+      security: 'profile',
       'security-pin': 'security',
       'trusted-devices': 'security',
       notifications: 'home',
-      profile: 'more',
+      profile: 'home',
       'personal-info': 'profile',
       wallet: 'profile',
       preferences: 'profile',
@@ -403,35 +402,6 @@ function AppContent() {
 
   const amountText = (value: string) =>
     Number(value.replace(/\D/g, '') || '0').toLocaleString('en-US');
-
-  const chooseTab = (tab: Tab) => {
-    const routes: Record<Tab, Screen> = {
-      home: 'home',
-      payment: 'send-recipient',
-      message: 'notifications',
-      account: 'profile',
-    };
-    setScreen(routes[tab]);
-  };
-
-  // One place decides which tab is lit, so a screen can never be orphaned from the bar.
-  const currentTab: Tab | null =
-    screen === 'home'
-      ? 'home'
-      : screen.startsWith('send-') ||
-          screen.startsWith('bill-') ||
-          screen === 'bills' ||
-          screen.startsWith('deposit-')
-        ? 'payment'
-        : screen === 'notifications'
-          ? 'message'
-          : screen === 'profile' ||
-              screen === 'security' ||
-              screen === 'transactions' ||
-              screen === 'transaction-detail' ||
-              screen === 'more'
-            ? 'account'
-            : null;
 
   const page = (
     title: string,
@@ -1020,9 +990,6 @@ function AppContent() {
       'airlipa',
       <>
         <View style={styles.homeHeader}>
-          <View style={styles.homeAvatar}>
-            <Text style={styles.homeAvatarText}>{initials || 'AL'}</Text>
-          </View>
           <View style={styles.homeGreeting}>
             <Text style={styles.homeKicker}>{greeting}</Text>
             <Text style={styles.homeName}>Habari, {firstName}</Text>
@@ -1115,9 +1082,9 @@ function AppContent() {
       </>,
       {
         subtitle: 'YOUR WALLET',
-        trailing: (
-          <BrandMark />
-        ),
+        // With no bottom bar this is the only permanent route to the profile, so Account takes the
+        // header slot that carried the brand mark.
+        trailing: <AccountButton initials={initials || 'AL'} onPress={() => setScreen('profile')} />,
       },
     );
   } else if (screen === 'send-recipient') {
@@ -2561,32 +2528,14 @@ function AppContent() {
     );
   }
 
-  // The bar is shown on every screen that one of the four tabs can land on, so it never
-  // disappears mid-journey and leaves the user without a way back to Home.
-  const hasBottomTabs = [
-    'home',
-    'notifications',
-    'profile',
-    'security',
-    'transactions',
-    'bills',
-    'more',
-  ].includes(screen);
   const photoScreen = screen === 'splash' || screen === 'welcome';
 
   return (
     <View style={[styles.app, { paddingTop: photoScreen ? 0 : insets.top }]}>
       <StatusBar barStyle={photoScreen ? 'light-content' : 'dark-content'} />
       {content}
-      {screen === 'home' && currentTab !== null && (
-        <QuickDock onNavigate={target => setScreen(target)} />
-      )}
-      {hasBottomTabs && currentTab !== null && (
-        <BottomTabs
-          active={currentTab}
-          bottomInset={insets.bottom}
-          onSelect={chooseTab}
-        />
+      {screen === 'home' && (
+        <QuickDock onNavigate={target => setScreen(target)} bottomInset={insets.bottom} />
       )}
     </View>
   );
@@ -4903,7 +4852,13 @@ function transactionReceiptPage(
  * keep saying "protected payment". Do not unify the wording across that boundary without changing
  * the validator deliberately.
  */
-function QuickDock({ onNavigate }: { onNavigate: (target: Screen) => void }) {
+function QuickDock({
+  onNavigate,
+  bottomInset,
+}: {
+  onNavigate: (target: Screen) => void;
+  bottomInset: number;
+}) {
   const actions: Array<[string, string, Screen, string, string]> = [
     ['deposit', 'Add money', 'deposit-amount', colors.green, colors.greenSoft],
     ['shield', 'Escrow', 'escrow', colors.clay, colors.claySoft],
@@ -4911,7 +4866,9 @@ function QuickDock({ onNavigate }: { onNavigate: (target: Screen) => void }) {
     ['grid', 'All services', 'more', colors.navy, colors.inkHairline],
   ];
   return (
-    <View testID="quick-dock" style={styles.dock}>
+    <View
+      testID="quick-dock"
+      style={[styles.dock, { paddingBottom: Math.max(bottomInset, 10) }]}>
       {actions.map(([icon, label, target, tint, soft]) => (
         <Pressable
           key={label}
@@ -4931,45 +4888,31 @@ function QuickDock({ onNavigate }: { onNavigate: (target: Screen) => void }) {
   );
 }
 
-function BottomTabs({
-  active,
-  bottomInset,
-  onSelect,
+/**
+ * The profile entry, top-right of the Home header.
+ *
+ * The tab bar used to carry Home, Payment, Message and Account. It is gone: the money actions live
+ * in the pinned dock, Notifications sits in the greeting row, and everything else is on All
+ * services. Account is the one destination that needs a permanent place, so it takes the header slot
+ * other screens use for the brand mark - shown as the user's initials rather than a generic person
+ * glyph, because it opens their own record.
+ */
+function AccountButton({
+  initials,
+  onPress,
 }: {
-  active: Tab;
-  bottomInset: number;
-  onSelect: (tab: Tab) => void;
+  initials: string;
+  onPress: () => void;
 }) {
-  const tabs: Array<[Tab, string, string]> = [
-    ['home', 'home', 'Home'],
-    ['payment', 'card', 'Payment'],
-    ['message', 'chat', 'Message'],
-    ['account', 'user', 'Account'],
-  ];
   return (
-    <View
-      testID="bottom-tabs"
-      style={[styles.bottomTabs, { paddingBottom: Math.max(bottomInset, 8) }]}>
-      {tabs.map(([tab, icon, label]) => (
-        <Pressable
-          key={tab}
-          accessibilityRole="button"
-          accessibilityLabel={label}
-          accessibilityState={{ selected: active === tab }}
-          onPress={() => onSelect(tab)}
-          style={styles.tab}>
-          <Icon
-            name={icon}
-            size={22}
-            tone={active === tab ? colors.blue : colors.muted}
-            style={styles.tabIcon}
-          />
-          <Text style={[styles.tabLabel, active === tab && styles.tabActive]}>
-            {label}
-          </Text>
-        </Pressable>
-      ))}
-    </View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Account"
+      hitSlop={8}
+      onPress={onPress}
+      style={({ pressed }) => [styles.accountButton, pressed && styles.pressed]}>
+      <Text style={styles.accountInitials}>{initials}</Text>
+    </Pressable>
   );
 }
 
@@ -5598,34 +5541,7 @@ const styles = StyleSheet.create({
     padding: 22,
     marginVertical: 12,
   },
-  bottomTabs: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    alignItems: 'center',
-    backgroundColor: colors.surface,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    paddingTop: 8,
-  },
-  tab: {
-    minWidth: 54,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 3,
-  },
 
-  tabIcon: {
-    marginBottom: 4,
-  },
-  tabLabel: {
-    color: colors.muted,
-    fontSize: 9,
-    fontWeight: '500',
-  },
-  tabActive: {
-    color: colors.blue,
-    fontWeight: '700',
-  },
   // ---- Auth redesign ----
   splash: {
     flex: 1,
@@ -6020,19 +5936,20 @@ const styles = StyleSheet.create({
     gap: 12,
     marginTop: 6,
   },
-  homeAvatar: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
+  // Sized to the header's back/brand control so the top row stays on one visual line.
+  accountButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: colors.ink,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  homeAvatarText: {
+  accountInitials: {
     color: colors.surface,
-    fontSize: 15,
+    fontSize: 12,
     fontWeight: '800',
-    letterSpacing: 0.4,
+    letterSpacing: 0.3,
   },
   homeGreeting: {
     flex: 1,
@@ -6147,10 +6064,10 @@ const styles = StyleSheet.create({
 
 
 
-  // The action dock sits directly above the tab bar, so it shares the bar's surface-and-hairline
-  // treatment rather than looking like a card that got stuck to the bottom.
-  // Two pinned bars cost viewport, and this app needs it for the chart and activity list: the dock
-  // is deliberately short (~76dp) so dock plus tab bar stay under 150dp.
+  // The dock is the only pinned bar now, so it keeps the tab bar's surface-and-hairline treatment:
+  // bottom-anchored chrome reads as navigation rather than a card that fell down the page.
+  // Pinned chrome costs viewport, and Home needs it for the chart and activity list, so the dock
+  // stays short - ~76dp plus the gesture inset it now absorbs.
   dock: {
     flexDirection: 'row',
     backgroundColor: colors.surface,

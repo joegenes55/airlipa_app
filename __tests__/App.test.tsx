@@ -541,29 +541,70 @@ function hasButton(
     .some(node => typeof node.props.onPress === 'function');
 }
 
-test('the dashboard offers four tabs and no withdrawal action', async () => {
+test('the dashboard has no bottom bar, and Account sits top-right', async () => {
   const renderer = await renderApp();
   await login(renderer);
-  expect(hasButton(renderer, 'Home')).toBe(true);
-  expect(hasButton(renderer, 'Payment')).toBe(true);
-  expect(hasButton(renderer, 'Message')).toBe(true);
+  expect(hostNodes(renderer, 'bottom-tabs')).toEqual([]);
+  // The bar carried Home, Payment, Message and Account; the header and dock must still offer the
+  // destinations a user actually needs from the dashboard.
   expect(hasButton(renderer, 'Account')).toBe(true);
+  expect(hasButton(renderer, 'Notifications')).toBe(true);
+  expect(hasButton(renderer, 'All services')).toBe(true);
+  expect(hasButton(renderer, 'Home')).toBe(false);
+  expect(hasButton(renderer, 'Payment')).toBe(false);
+  expect(hasButton(renderer, 'Message')).toBe(false);
   // The action on this screen adds money, so it must not be labelled as taking money out.
   expect(hasButton(renderer, 'Withdraw')).toBe(false);
   expect(hasButton(renderer, 'Add money')).toBe(true);
 });
 
-test('the bottom tabs reach payment, message and account', async () => {
+test('every destination the tab bar used to own is still reachable, and every route back lands on Home', async () => {
   const renderer = await renderApp();
   await login(renderer);
-  await pressButton(renderer, 'Payment');
-  expect(containsText(renderer, 'RECIPIENT DETAILS')).toBe(true);
-  // A money-movement flow deliberately drops the tab bar, so the user cannot
-  // wander off mid-transfer and lose the amount they typed.
-  expect(hasButton(renderer, 'Message')).toBe(false);
+  // Home, Payment, Message and Account were tabs. Home is the screen itself; the other three must
+  // still be one tap away, and each must return to Home rather than dead-end somewhere else.
+  const routes: Array<[string, string, string]> = [
+    ['Send', 'RECIPIENT DETAILS', 'the payment flow'],
+    ['Notifications', 'Notifications', 'messages'],
+    ['Account', 'Log out', 'the profile'],
+  ];
+  for (const [label, marker, what] of routes) {
+    await pressButton(renderer, label);
+    expect(containsText(renderer, marker) || showsText(renderer, marker)).toBe(true);
+    await pressButton(renderer, 'Go back');
+    expect(hostNodes(renderer, 'quick-dock').length).toBe(1);
+    expect(what).toBeTruthy();
+  }
+  // All services still carries the long tail, and returns home the same way.
+  await pressButton(renderer, 'All services');
+  expect(hasButton(renderer, 'Bill payments')).toBe(true);
   await pressButton(renderer, 'Go back');
-  await pressButton(renderer, 'Message');
+  expect(hostNodes(renderer, 'quick-dock').length).toBe(1);
+});
+
+test('Account is in the header, not buried in a scroll', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  const account = renderer.root.findAll(
+    node => node.props.accessibilityLabel === 'Account' && typeof node.props.onPress === 'function',
+  );
+  expect(account.length).toBe(1);
+  // It lives in the Page header, which is outside the ScrollView, so it cannot scroll away.
+  expect(renderedInsideScrollView(account[0])).toBe(false);
+});
+
+test('the dock and header reach send, notifications and account', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  expect(containsText(renderer, 'RECIPIENT DETAILS')).toBe(true);
+  // A money-movement flow drops the dock, so the user cannot wander off mid-transfer
+  // and lose the amount they typed.
+  expect(hostNodes(renderer, 'quick-dock')).toEqual([]);
+  await pressButton(renderer, 'Go back');
+  await pressButton(renderer, 'Notifications');
   expect(containsText(renderer, 'Notifications')).toBe(true);
+  await pressButton(renderer, 'Go back');
   await pressButton(renderer, 'Account');
   expect(containsText(renderer, 'Log out')).toBe(true);
 });
@@ -767,18 +808,19 @@ test('every dock label reserves two lines so the chips stay aligned', async () =
   });
 });
 
-test('the dock is pinned above the tab bar, not inside the scrolling page', async () => {
+test('the dock is pinned outside the scrolling page', async () => {
   const renderer = await renderApp();
   await login(renderer);
   const dock = hostNodes(renderer, 'quick-dock')[0];
   // Pinned: it is not part of any scroll view, so it stays on screen while the page moves.
   expect(renderedInsideScrollView(dock)).toBe(false);
-  // And it sits between the page and the bar: findAll walks the tree in render order.
-  const stacked = renderer.root
+  // findAll walks the tree in render order, so the dock being last proves it is pinned below the
+  // page content rather than appended inside it.
+  const pinned = renderer.root
     .findAll(node => ['quick-dock', 'bottom-tabs'].includes(node.props.testID as string))
     .filter(node => typeof node.type === 'string')
     .map(node => node.props.testID);
-  expect(stacked).toEqual(['quick-dock', 'bottom-tabs']);
+  expect(pinned).toEqual(['quick-dock']);
 });
 
 test('the shortcut row under the chart is gone, and no action is offered twice', async () => {
@@ -802,7 +844,7 @@ test('the dock is Home-only, and its actions navigate', async () => {
   await pressButton(renderer, 'All services');
   expect(hostNodes(renderer, 'quick-dock')).toEqual([]);
   expect(hasButton(renderer, 'Bill payments')).toBe(true);
-  await pressButton(renderer, 'Home');
+  await pressButton(renderer, 'Go back');
   expect(hostNodes(renderer, 'quick-dock').length).toBe(1);
   await pressButton(renderer, 'Escrow');
   expect(showsText(renderer, 'Escrow')).toBe(true);
