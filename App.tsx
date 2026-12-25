@@ -1,5 +1,6 @@
-import React, { ReactNode, useState } from 'react';
+import React, { ReactNode, useEffect, useState } from 'react';
 import {
+  Image,
   Pressable,
   ScrollView,
   StatusBar,
@@ -14,7 +15,9 @@ import {
 } from 'react-native-safe-area-context';
 
 type Screen =
-  | 'setup'
+  | 'splash'
+  | 'welcome'
+  | 'register'
   | 'verify'
   | 'identity'
   | 'identity-review'
@@ -83,7 +86,26 @@ const colors = {
   redSoft: '#FFF0EE',
   amber: '#9A6700',
   amberSoft: '#FFF6E5',
+  // Auth redesign tokens
+  ink: '#0C1626',
+  paper: '#FBFBF8',
+  cream: '#F3F0E7',
+  creamDeep: '#E9E3D4',
+  clay: '#C96F3B',
+  claySoft: '#F7E8DD',
+  gold: '#D9A441',
+  whiteSoft: 'rgba(255,255,255,0.72)',
+  whiteFaint: 'rgba(255,255,255,0.55)',
+  whiteHairline: 'rgba(255,255,255,0.28)',
+  inkHairline: 'rgba(12,22,38,0.10)',
+  scrim: 'rgba(6,12,22,0.42)',
+  scrimDeep: 'rgba(6,12,22,0.78)',
 };
+
+const splashImages = [
+  require('./assets/auth/splash_one.jpg'),
+  require('./assets/auth/splash_two.jpg'),
+];
 
 const initialTransactions: Transaction[] = [
   {
@@ -127,7 +149,6 @@ const initialTransactions: Transaction[] = [
 function App() {
   return (
     <SafeAreaProvider>
-      <StatusBar barStyle="dark-content" />
       <AppContent />
     </SafeAreaProvider>
   );
@@ -135,12 +156,16 @@ function App() {
 
 function AppContent() {
   const insets = useSafeAreaInsets();
-  const [screen, setScreen] = useState<Screen>('setup');
+  const [screen, setScreen] = useState<Screen>('splash');
+  const [splashIndex, setSplashIndex] = useState(0);
   const [identityEntryScreen, setIdentityEntryScreen] = useState<Screen>('verify');
   const [code, setCode] = useState(['', '', '', '', '', '']);
   const [codeMessage, setCodeMessage] = useState('');
   const [email, setEmail] = useState('neema@example.com');
   const [password, setPassword] = useState('');
+  const [registerPassword, setRegisterPassword] = useState('');
+  const [registerConfirm, setRegisterConfirm] = useState('');
+  const [registerError, setRegisterError] = useState('');
   const [fullName, setFullName] = useState('Neema Joseph');
   const [phoneNumber, setPhoneNumber] = useState('0754 000 111');
   const [nationalId, setNationalId] = useState('');
@@ -176,12 +201,23 @@ function AppContent() {
   );
   const [escrowStatus, setEscrowStatus] = useState('Awaiting delivery');
 
+  useEffect(() => {
+    if (screen !== 'splash') {
+      return;
+    }
+    const timer = setInterval(() => {
+      setSplashIndex(index => (index + 1) % splashImages.length);
+    }, 3200);
+    return () => clearInterval(timer);
+  }, [screen]);
+
   const goBack = () => {
     const previous: Partial<Record<Screen, Screen>> = {
-      verify: 'setup',
+      verify: 'register',
+      register: 'welcome',
       identity: 'verify',
       'identity-review': 'identity',
-      login: 'setup',
+      login: 'welcome',
       recover: 'login',
       'code-sent': 'recover',
       'send-recipient': 'home',
@@ -293,26 +329,167 @@ function AppContent() {
 
   let content: ReactNode;
 
-  if (screen === 'setup') {
-    content = page(
-      'ACCOUNT SETUP',
-      <>
-        <View style={styles.setupActions}>
-          <PrimaryButton title="Verify email" onPress={() => setScreen('verify')} />
-          <LinkButton title="Go to login" onPress={() => setScreen('login')} />
+  if (screen === 'splash') {
+    content = (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Continue to AirLipa"
+        onPress={() => setScreen('welcome')}
+        style={styles.splash}>
+        <Image
+          source={splashImages[splashIndex]}
+          style={styles.splashImage}
+          resizeMode="cover"
+        />
+        <Scrim />
+        <View style={[styles.splashTop, { paddingTop: insets.top + 20 }]}>
+          <Text style={styles.splashWordmark}>AirLipa</Text>
+          <Text style={styles.splashEdition}>DAR ES SALAAM — TANZANIA</Text>
         </View>
-      </>,
-      { onBack: () => setScreen('login') },
+        <View
+          style={[
+            styles.splashBottom,
+            { paddingBottom: Math.max(insets.bottom + 24, 44) },
+          ]}>
+          <View style={styles.splashDots}>
+            {splashImages.map((_, index) => (
+              <View
+                key={index}
+                style={[
+                  styles.splashDot,
+                  index === splashIndex && styles.splashDotActive,
+                ]}
+              />
+            ))}
+          </View>
+          <Text style={styles.splashHeadline}>Money that moves with you.</Text>
+          <Text style={styles.splashTagline}>
+            Send, pay and save — across Tanzania and beyond.
+          </Text>
+          <Text style={styles.splashHint}>Tap to continue</Text>
+        </View>
+      </Pressable>
+    );
+  } else if (screen === 'welcome') {
+    content = (
+      <View style={styles.welcome}>
+        <View style={styles.welcomePhoto}>
+          <Image
+            source={splashImages[1]}
+            style={styles.welcomeImage}
+            resizeMode="cover"
+          />
+          <View style={styles.welcomePhotoScrim} />
+          <View
+            style={[styles.welcomePhotoTop, { paddingTop: insets.top + 18 }]}>
+            <Text style={styles.splashWordmark}>AirLipa</Text>
+            <Text style={styles.splashEdition}>EST. DAR ES SALAAM</Text>
+          </View>
+        </View>
+        <View
+          style={[
+            styles.welcomePanel,
+            { paddingBottom: Math.max(insets.bottom + 16, 28) },
+          ]}>
+          <Text style={styles.kicker}>WELCOME TO AIRLIPA</Text>
+          <Text style={styles.authHeadline}>Your money, made simple.</Text>
+          <Text style={styles.authSub}>
+            Send money home, pay bills and keep your wallet safe — all in one
+            place.
+          </Text>
+          <AuthPrimaryButton
+            title="Create an account"
+            onPress={() => setScreen('register')}
+          />
+          <AuthGhostButton
+            title="I already have an account"
+            onPress={() => setScreen('login')}
+          />
+          <Text style={styles.finePrint}>
+            By continuing you agree to our Terms and Privacy Policy.
+          </Text>
+        </View>
+      </View>
+    );
+  } else if (screen === 'register') {
+    content = (
+      <AuthShell onBack={() => setScreen('welcome')} step="01 — 03">
+        <Text style={styles.kicker}>CREATE YOUR ACCOUNT</Text>
+        <Text style={styles.authHeadline}>Start with your email</Text>
+        <Text style={styles.authSub}>
+          We will send a verification code to confirm it is you.
+        </Text>
+        <AuthField
+          label="Full name"
+          value={fullName}
+          onChangeText={setFullName}
+          placeholder="e.g. Neema Joseph"
+        />
+        <AuthField
+          label="Email address"
+          value={email}
+          onChangeText={setEmail}
+          placeholder="name@example.com"
+          keyboardType="email-address"
+          autoCapitalize="none"
+        />
+        <AuthField
+          label="Password"
+          value={registerPassword}
+          onChangeText={setRegisterPassword}
+          placeholder="At least 8 characters"
+          secureTextEntry
+        />
+        <AuthField
+          label="Confirm password"
+          value={registerConfirm}
+          onChangeText={setRegisterConfirm}
+          placeholder="Repeat your password"
+          secureTextEntry
+        />
+        {registerError !== '' && (
+          <Text accessibilityRole="alert" style={styles.errorMessage}>
+            {registerError}
+          </Text>
+        )}
+        <AuthPrimaryButton
+          title="Create account"
+          onPress={() => {
+            if (fullName.trim() === '') {
+              setRegisterError('Enter your full name to continue.');
+              return;
+            }
+            if (!email.includes('@')) {
+              setRegisterError('Enter a valid email address.');
+              return;
+            }
+            if (registerPassword.length < 8) {
+              setRegisterError('Your password needs at least 8 characters.');
+              return;
+            }
+            if (registerPassword !== registerConfirm) {
+              setRegisterError('Passwords do not match. Try again.');
+              return;
+            }
+            setRegisterError('');
+            setPassword('');
+            setScreen('verify');
+          }}
+        />
+        <View style={styles.authSwitch}>
+          <Text style={styles.authSwitchText}>Already have an account? </Text>
+          <AuthLink title="Log in" onPress={() => setScreen('login')} />
+        </View>
+      </AuthShell>
     );
   } else if (screen === 'verify') {
-    content = page(
-      'ACCOUNT SETUP',
-      <>
-        <View style={styles.lockBadge}>
-          <Text style={styles.badgeGlyph}>▣</Text>
-        </View>
-        <Text style={styles.pageTitle}>Verify your email</Text>
-        <Text style={styles.mutedText}>Check the inbox for {email}</Text>
+    content = (
+      <AuthShell onBack={goBack} step="02 — 03">
+        <Text style={styles.kicker}>EMAIL VERIFICATION</Text>
+        <Text style={styles.authHeadline}>Check your inbox</Text>
+        <Text style={styles.authSub}>
+          We sent a 6-digit code to {email}. Enter it below to continue.
+        </Text>
         <View style={styles.codeRow}>
           {code.map((digit, index) => (
             <TextInput
@@ -329,15 +506,11 @@ function AppContent() {
                 );
                 setCodeMessage('');
               }}
-              style={styles.codeInput}
+              style={styles.authCodeInput}
               value={digit}
             />
           ))}
         </View>
-        <InfoBanner
-          title="Check your spam folder"
-          message="If the message hasn't arrived, check your spam folder or request a new code."
-        />
         {codeMessage !== '' && (
           <Text
             accessibilityRole="alert"
@@ -349,7 +522,7 @@ function AppContent() {
             {codeMessage}
           </Text>
         )}
-        <PrimaryButton
+        <AuthPrimaryButton
           title="Verify email"
           onPress={() => {
             if (code.every(Boolean)) {
@@ -361,23 +534,28 @@ function AppContent() {
             }
           }}
         />
-        <LinkButton
+        <AuthLink
           title="Request a new code"
           onPress={() => {
             setCode(['', '', '', '', '', '']);
             setCodeMessage('A new verification code has been sent.');
           }}
         />
-      </>,
-      { subtitle: 'EMAIL VERIFICATION', onBack: goBack },
+        <AuthNote
+          title="No code yet?"
+          message="Check your spam folder, or wait a moment and request a new code."
+        />
+      </AuthShell>
     );
   } else if (screen === 'login') {
-    content = page(
-      'WELCOME BACK',
-      <>
-        <Text style={styles.pageTitle}>Log in to AirLipa</Text>
-        <Text style={styles.mutedText}>Your money, made simple.</Text>
-        <Field
+    content = (
+      <AuthShell onBack={goBack}>
+        <Text style={styles.kicker}>WELCOME BACK</Text>
+        <Text style={styles.authHeadline}>Log in to AirLipa</Text>
+        <Text style={styles.authSub}>
+          Your money, made simple. Pick up right where you left off.
+        </Text>
+        <AuthField
           label="Email address"
           value={email}
           onChangeText={setEmail}
@@ -385,117 +563,118 @@ function AppContent() {
           keyboardType="email-address"
           autoCapitalize="none"
         />
-        <Field
+        <AuthField
           label="Password"
           value={password}
           onChangeText={setPassword}
           placeholder="Enter your password"
           secureTextEntry
         />
-        <LinkButton title="Forgot password?" onPress={() => setScreen('recover')} />
-        <PrimaryButton
+        <AuthPrimaryButton
           title="Log in"
           onPress={() => {
             setPassword('');
             setScreen('home');
           }}
         />
-        <View style={styles.centeredText}>
-          <Text style={styles.mutedText}>New to AirLipa? </Text>
-          <LinkButton
-            title="Create an account"
-            onPress={() => {
-              setIdentityEntryScreen('login');
-              setScreen('identity');
-            }}
-          />
+        <AuthLink
+          title="Forgot password?"
+          onPress={() => setScreen('recover')}
+        />
+        <View style={styles.authSwitch}>
+          <Text style={styles.authSwitchText}>New to AirLipa? </Text>
+          <AuthLink title="Create an account" onPress={() => setScreen('register')} />
         </View>
-      </>,
-      { onBack: goBack },
+      </AuthShell>
     );
   } else if (screen === 'identity') {
-    content = page(
-      'ACCOUNT SETUP',
-      <>
-        <Text style={styles.pageTitle}>Verify your identity</Text>
-        <Text style={styles.mutedText}>
-          We need a few details to help keep your account and payments safe.
+    content = (
+      <AuthShell onBack={() => setScreen(identityEntryScreen)} step="03 — 03">
+        <Text style={styles.kicker}>IDENTITY VERIFICATION</Text>
+        <Text style={styles.authHeadline}>Verify your identity</Text>
+        <Text style={styles.authSub}>
+          A few details help us keep your account and payments safe.
         </Text>
-        <Field
+        <AuthField
           label="Full name as shown on your ID"
           value={fullName}
           onChangeText={setFullName}
           placeholder="Enter your full name"
         />
-        <Field
+        <AuthField
           label="Date of birth"
           value={dateOfBirth}
           onChangeText={setDateOfBirth}
           placeholder="DD / MM / YYYY"
         />
-        <Field
+        <AuthField
           label="National ID number"
           value={nationalId}
           onChangeText={setNationalId}
           placeholder="Enter your ID number"
         />
-        <Field
+        <AuthField
           label="Phone number"
           value={phoneNumber}
           onChangeText={setPhoneNumber}
           placeholder="Enter your phone number"
           keyboardType="phone-pad"
         />
-        <SecondaryButton
-          title={identityDocumentUploaded ? 'Identity document added' : 'Upload identity document'}
+        <AuthGhostButton
+          title={
+            identityDocumentUploaded
+              ? 'Identity document added'
+              : 'Upload identity document'
+          }
           onPress={() => setIdentityDocumentUploaded(true)}
         />
-        <InfoBanner
-          title="Your information is secure"
-          message="Your details are used to verify your identity and protect your account."
-        />
-        <PrimaryButton
+        <AuthPrimaryButton
           title="Submit for verification"
           onPress={() => setScreen('identity-review')}
         />
-      </>,
-      {
-        subtitle: 'IDENTITY VERIFICATION',
-        onBack: () => setScreen(identityEntryScreen),
-      },
+        <AuthNote
+          title="Your information is secure"
+          message="Your details are used only to verify your identity and protect your account."
+        />
+      </AuthShell>
     );
   } else if (screen === 'identity-review') {
-    content = page(
-      'ACCOUNT SETUP',
-      <>
-        <View style={styles.lockBadge}>
-          <Text style={styles.badgeGlyph}>◷</Text>
-        </View>
-        <Text style={styles.pageTitle}>Verification in review</Text>
-        <Text style={styles.mutedText}>
-          We've received your identity details. We'll notify you when the review is complete.
+    content = (
+      <AuthShell onBack={goBack} step="03 — 03">
+        <Text style={styles.kicker}>IDENTITY VERIFICATION</Text>
+        <Text style={styles.authHeadline}>Verification in review</Text>
+        <Text style={styles.authSub}>
+          We have received your identity details. We will notify you when the
+          review is complete.
         </Text>
-        <InfoBanner
-          title="You're all set for now"
-          message="You can log in and explore your AirLipa wallet while your details are being reviewed."
-          tone="success"
+        <View style={styles.reviewCard}>
+          <Text style={styles.reviewStatus}>UNDER REVIEW</Text>
+          <Text style={styles.reviewName}>{fullName}</Text>
+          <Text style={styles.reviewDetail}>
+            {identityDocumentUploaded
+              ? 'Identity document received'
+              : 'No document attached yet'}
+          </Text>
+        </View>
+        <AuthPrimaryButton
+          title="Continue to login"
+          onPress={() => setScreen('login')}
         />
-        <PrimaryButton title="Continue to login" onPress={() => setScreen('login')} />
-      </>,
-      { subtitle: 'IDENTITY VERIFICATION', onBack: goBack },
+        <AuthNote
+          title="You are all set for now"
+          message="You can log in and explore your AirLipa wallet while your details are being reviewed."
+        />
+      </AuthShell>
     );
   } else if (screen === 'recover') {
-    content = page(
-      'ACCOUNT RECOVERY',
-      <>
-        <View style={styles.lockBadge}>
-          <Text style={styles.badgeGlyph}>?</Text>
-        </View>
-        <Text style={styles.pageTitle}>Recover your account</Text>
-        <Text style={styles.mutedText}>
-          Enter your email and we'll send you a recovery code.
+    content = (
+      <AuthShell onBack={goBack}>
+        <Text style={styles.kicker}>ACCOUNT RECOVERY</Text>
+        <Text style={styles.authHeadline}>Recover your account</Text>
+        <Text style={styles.authSub}>
+          Enter your email and we will send you a recovery code.
         </Text>
-        <Field
+        <AuthField
           label="Email address"
           value={email}
           onChangeText={setEmail}
@@ -503,25 +682,36 @@ function AppContent() {
           keyboardType="email-address"
           autoCapitalize="none"
         />
-        <PrimaryButton title="Send recovery code" onPress={() => setScreen('code-sent')} />
-      </>,
-      { onBack: goBack },
+        <AuthPrimaryButton
+          title="Send recovery code"
+          onPress={() => setScreen('code-sent')}
+        />
+        <AuthNote
+          title="Need a hand?"
+          message="If the code does not arrive, check your spam folder or contact support."
+        />
+      </AuthShell>
     );
   } else if (screen === 'code-sent') {
-    content = page(
-      'ACCOUNT RECOVERY',
-      <>
-        <SuccessMark />
-        <Text style={styles.pageTitle}>Code sent again</Text>
-        <Text style={styles.mutedText}>A recovery code was sent to {email}.</Text>
-        <InfoBanner
-          title="Check your inbox"
-          message="If you don't see the message, check your spam folder."
-          tone="success"
+    content = (
+      <AuthShell onBack={goBack}>
+        <Text style={styles.kicker}>ACCOUNT RECOVERY</Text>
+        <Text style={styles.authHeadline}>Code sent</Text>
+        <Text style={styles.authSub}>
+          A recovery code was sent to {email}. It is valid for 10 minutes.
+        </Text>
+        <View style={styles.reviewCard}>
+          <Text style={styles.reviewStatus}>SENT</Text>
+          <Text style={styles.reviewName}>{email}</Text>
+          <Text style={styles.reviewDetail}>
+            Check your inbox — and your spam folder if it is not there.
+          </Text>
+        </View>
+        <AuthPrimaryButton
+          title="Back to login"
+          onPress={() => setScreen('login')}
         />
-        <PrimaryButton title="Back to login" onPress={() => setScreen('login')} />
-      </>,
-      { onBack: goBack },
+      </AuthShell>
     );
   } else if (screen === 'home') {
     content = page(
@@ -1532,9 +1722,11 @@ function AppContent() {
   }
 
   const hasBottomTabs = ['home', 'transactions', 'bills', 'more'].includes(screen);
+  const photoScreen = screen === 'splash' || screen === 'welcome';
 
   return (
-    <View style={[styles.app, { paddingTop: insets.top }]}>
+    <View style={[styles.app, { paddingTop: photoScreen ? 0 : insets.top }]}>
+      <StatusBar barStyle={photoScreen ? 'light-content' : 'dark-content'} />
       {content}
       {hasBottomTabs && currentTab !== null && (
         <BottomTabs
@@ -1630,6 +1822,184 @@ function LinkButton({ title, onPress }: { title: string; onPress: () => void }) 
       style={styles.linkButton}>
       <Text style={styles.linkText}>{title}</Text>
     </Pressable>
+  );
+}
+
+const SCRIM_STEPS = 24;
+
+function Scrim() {
+  const topCount = Math.round(SCRIM_STEPS * 0.3);
+  const bottomCount = SCRIM_STEPS - topCount;
+  return (
+    <View style={styles.scrimWrap} pointerEvents="none">
+      <View style={styles.scrimTop}>
+        {Array.from({ length: topCount }, (_, index) => (
+          <View
+            key={`top-${index}`}
+            style={[
+              styles.scrimBand,
+              { opacity: 0.62 - (index / topCount) * 0.5 },
+            ]}
+          />
+        ))}
+      </View>
+      <View style={styles.scrimMiddle} />
+      <View style={styles.scrimBottom}>
+        {Array.from({ length: bottomCount }, (_, index) => (
+          <View
+            key={`bottom-${index}`}
+            style={[
+              styles.scrimBand,
+              {
+                opacity:
+                  0.02 + Math.pow(index / (bottomCount - 1), 1.5) * 0.86,
+              },
+            ]}
+          />
+        ))}
+      </View>
+    </View>
+  );
+}
+
+function AuthShell({
+  onBack,
+  step,
+  children,
+}: {
+  onBack?: () => void;
+  step?: string;
+  children: ReactNode;
+}) {
+  return (
+    <View style={styles.authPage}>
+      <View style={styles.authTopBar}>
+        {onBack ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+            onPress={onBack}
+            style={styles.authBackButton}>
+            <Text style={styles.authBackArrow}>‹</Text>
+          </Pressable>
+        ) : (
+          <View style={styles.authTopSpacer} />
+        )}
+        <Text style={styles.authWordmark}>AirLipa</Text>
+        {step ? (
+          <Text style={styles.authStep}>{step}</Text>
+        ) : (
+          <View style={styles.authTopSpacer} />
+        )}
+      </View>
+      <ScrollView
+        contentContainerStyle={styles.authContent}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}>
+        {children}
+      </ScrollView>
+    </View>
+  );
+}
+
+function AuthField({
+  label,
+  value,
+  onChangeText,
+  placeholder,
+  keyboardType,
+  secureTextEntry,
+  autoCapitalize,
+}: {
+  label: string;
+  value: string;
+  onChangeText: (value: string) => void;
+  placeholder?: string;
+  keyboardType?: 'default' | 'email-address' | 'number-pad' | 'phone-pad';
+  secureTextEntry?: boolean;
+  autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters';
+}) {
+  const [focused, setFocused] = useState(false);
+  return (
+    <View style={styles.authField}>
+      <Text style={styles.authFieldLabel}>{label}</Text>
+      <TextInput
+        accessibilityLabel={label}
+        autoCapitalize={autoCapitalize}
+        keyboardType={keyboardType}
+        onBlur={() => setFocused(false)}
+        onChangeText={onChangeText}
+        onFocus={() => setFocused(true)}
+        placeholder={placeholder}
+        placeholderTextColor={colors.muted}
+        secureTextEntry={secureTextEntry}
+        style={[styles.authInput, focused && styles.authInputFocused]}
+        value={value}
+      />
+    </View>
+  );
+}
+
+function AuthPrimaryButton({
+  title,
+  onPress,
+}: {
+  title: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.authPrimaryButton,
+        pressed && styles.pressed,
+      ]}>
+      <Text style={styles.authPrimaryButtonText}>{title}</Text>
+    </Pressable>
+  );
+}
+
+function AuthGhostButton({
+  title,
+  onPress,
+}: {
+  title: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.authGhostButton,
+        pressed && styles.pressed,
+      ]}>
+      <Text style={styles.authGhostButtonText}>{title}</Text>
+    </Pressable>
+  );
+}
+
+function AuthLink({ title, onPress }: { title: string; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      onPress={onPress}
+      style={styles.authLink}>
+      <Text style={styles.authLinkText}>{title}</Text>
+    </Pressable>
+  );
+}
+
+function AuthNote({ title, message }: { title: string; message: string }) {
+  return (
+    <View style={styles.authNote}>
+      <Text style={styles.authNoteTitle}>{title}</Text>
+      <Text style={styles.authNoteMessage}>{message}</Text>
+    </View>
   );
 }
 
@@ -2173,10 +2543,6 @@ const styles = StyleSheet.create({
     paddingTop: 20,
     paddingBottom: 28,
   },
-  setupActions: {
-    paddingTop: 8,
-    gap: 12,
-  },
   pageTitle: {
     color: colors.navy,
     fontSize: 22,
@@ -2316,18 +2682,6 @@ const styles = StyleSheet.create({
     marginTop: 4,
     marginBottom: 18,
   },
-  codeInput: {
-    flex: 1,
-    height: 48,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 10,
-    color: colors.navy,
-    fontSize: 18,
-    fontWeight: '700',
-    textAlign: 'center',
-  },
   infoBannerBase: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -2391,10 +2745,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     textAlign: 'center',
     marginVertical: 8,
-  },
-  centeredText: {
-    alignItems: 'center',
-    marginTop: 10,
   },
   greetingRow: {
     flexDirection: 'row',
@@ -2842,6 +3192,347 @@ const styles = StyleSheet.create({
   tabActive: {
     color: colors.blue,
     fontWeight: '700',
+  },
+  // ---- Auth redesign ----
+  splash: {
+    flex: 1,
+    backgroundColor: colors.ink,
+  },
+  splashImage: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    width: '100%',
+    height: '100%',
+  },
+  scrimWrap: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  scrimTop: {
+    flex: 30,
+  },
+  scrimMiddle: {
+    flex: 25,
+  },
+  scrimBottom: {
+    flex: 45,
+  },
+  scrimBand: {
+    flex: 1,
+    backgroundColor: colors.ink,
+  },
+  splashTop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    paddingHorizontal: 24,
+    paddingTop: 64,
+  },
+  splashWordmark: {
+    color: colors.surface,
+    fontSize: 26,
+    fontWeight: '800',
+    letterSpacing: -0.5,
+  },
+  splashEdition: {
+    color: colors.whiteSoft,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 2.4,
+    marginTop: 6,
+  },
+  splashBottom: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: 24,
+    paddingBottom: 44,
+  },
+  splashDots: {
+    flexDirection: 'row',
+    gap: 6,
+    marginBottom: 18,
+  },
+  splashDot: {
+    width: 22,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: colors.whiteFaint,
+  },
+  splashDotActive: {
+    backgroundColor: colors.surface,
+  },
+  splashHeadline: {
+    color: colors.surface,
+    fontSize: 34,
+    fontWeight: '800',
+    letterSpacing: -0.8,
+    lineHeight: 40,
+  },
+  splashTagline: {
+    color: colors.whiteSoft,
+    fontSize: 14,
+    lineHeight: 21,
+    marginTop: 10,
+  },
+  splashHint: {
+    color: colors.whiteFaint,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1.8,
+    marginTop: 22,
+  },
+  welcome: {
+    flex: 1,
+    backgroundColor: colors.paper,
+  },
+  welcomePhoto: {
+    height: '46%',
+    backgroundColor: colors.ink,
+  },
+  welcomeImage: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    width: '100%',
+    height: '100%',
+  },
+  welcomePhotoScrim: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: colors.scrim,
+  },
+  welcomePhotoTop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    paddingHorizontal: 24,
+    paddingTop: 64,
+  },
+  welcomePanel: {
+    flex: 1,
+    paddingHorizontal: 24,
+    paddingTop: 28,
+    paddingBottom: 28,
+  },
+  kicker: {
+    color: colors.clay,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 2.2,
+    marginBottom: 12,
+  },
+  authHeadline: {
+    color: colors.ink,
+    fontSize: 30,
+    fontWeight: '800',
+    letterSpacing: -0.7,
+    lineHeight: 36,
+  },
+  authSub: {
+    color: colors.muted,
+    fontSize: 14,
+    lineHeight: 21,
+    marginTop: 10,
+    marginBottom: 24,
+  },
+  finePrint: {
+    color: colors.muted,
+    fontSize: 11,
+    lineHeight: 16,
+    textAlign: 'center',
+    marginTop: 18,
+  },
+  authPage: {
+    flex: 1,
+    backgroundColor: colors.paper,
+  },
+  authTopBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingTop: 56,
+    paddingBottom: 14,
+  },
+  authBackButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  authBackArrow: {
+    color: colors.ink,
+    fontSize: 26,
+    lineHeight: 28,
+    marginTop: -3,
+  },
+  authTopSpacer: {
+    width: 36,
+  },
+  authWordmark: {
+    color: colors.ink,
+    fontSize: 17,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+  },
+  authStep: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1.2,
+  },
+  authContent: {
+    paddingHorizontal: 24,
+    paddingTop: 12,
+    paddingBottom: 32,
+  },
+  authField: {
+    marginBottom: 16,
+  },
+  authFieldLabel: {
+    color: colors.ink,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 1.4,
+    marginBottom: 8,
+  },
+  authInput: {
+    minHeight: 52,
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+    borderRadius: 12,
+    backgroundColor: colors.surface,
+    color: colors.ink,
+    fontSize: 15,
+    paddingHorizontal: 14,
+  },
+  authInputFocused: {
+    borderColor: colors.clay,
+    borderWidth: 1.5,
+  },
+  authPrimaryButton: {
+    minHeight: 52,
+    borderRadius: 12,
+    backgroundColor: colors.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 8,
+    paddingHorizontal: 16,
+  },
+  authPrimaryButtonText: {
+    color: colors.surface,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  authGhostButton: {
+    minHeight: 52,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+    backgroundColor: 'transparent',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 10,
+    paddingHorizontal: 16,
+  },
+  authGhostButtonText: {
+    color: colors.ink,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  authLink: {
+    alignSelf: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 12,
+  },
+  authLinkText: {
+    color: colors.clay,
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  authSwitch: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 14,
+  },
+  authSwitchText: {
+    color: colors.muted,
+    fontSize: 13,
+  },
+  authCodeInput: {
+    flex: 1,
+    height: 56,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+    borderRadius: 12,
+    color: colors.ink,
+    fontSize: 20,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  authNote: {
+    borderTopWidth: 1,
+    borderTopColor: colors.inkHairline,
+    paddingTop: 14,
+    marginTop: 22,
+  },
+  authNoteTitle: {
+    color: colors.ink,
+    fontSize: 12,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    marginBottom: 4,
+  },
+  authNoteMessage: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  reviewCard: {
+    backgroundColor: colors.cream,
+    borderRadius: 14,
+    padding: 18,
+    marginBottom: 20,
+  },
+  reviewStatus: {
+    color: colors.clay,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 2,
+    marginBottom: 8,
+  },
+  reviewName: {
+    color: colors.ink,
+    fontSize: 17,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+  },
+  reviewDetail: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 4,
   },
 });
 
