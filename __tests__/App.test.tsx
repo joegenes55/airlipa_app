@@ -2,10 +2,12 @@
  * @format
  */
 
+import fs from 'fs';
+import path from 'path';
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import { Image, Linking, Text } from 'react-native';
-import App from '../App';
+import App, { ICON_GLYPHS } from '../App';
 
 jest.mock('react-native-safe-area-context', () =>
   require('react-native-safe-area-context/jest/mock').default,
@@ -716,17 +718,142 @@ test('the dashboard tile opens protected payments and never says escrow', async 
   expect(containsText(renderer, 'Protected payments')).toBe(true);
 });
 
-test('dashboard marks are drawn icons, not glyph characters', async () => {
+test('dashboard marks are Font Awesome glyphs, not placeholder characters', async () => {
   const renderer = await renderApp();
   await login(renderer);
-  // Each of the four shortcuts renders an Icon box; no Text node carries the old placeholder.
-  const iconBoxes = renderer.root.findAll(
-    node => node.props.testID === 'icon',
-  );
-  expect(iconBoxes.length).toBeGreaterThan(8);
-  const glyphs = renderer.root
+  const icons = renderer.root.findAll(node => node.props.testID === 'icon');
+  expect(icons.length).toBeGreaterThan(8);
+  icons.forEach(node => {
+    expect(typeof node.props.children).toBe('string');
+    // Font Awesome keeps its icons in the Private Use Area: E000-F8FF.
+    expect(node.props.children.codePointAt(0)).toBeGreaterThanOrEqual(0xe000);
+    expect(node.props.children.codePointAt(0)).toBeLessThanOrEqual(0xf8ff);
+    expect(node.props.style).toEqual(
+      expect.arrayContaining([expect.objectContaining({ fontFamily: expect.any(String) })]),
+    );
+  });
+  const placeholders = renderer.root
     .findAllByType(Text)
     .map(node => node.props.children)
-    .filter(child => typeof child === 'string' && '▤◫☺⌂◉◎♧▦⊞'.includes(child));
-  expect(glyphs).toEqual([]);
+    .filter(
+      child => typeof child === 'string' && '▤◫☺⌂◉◎♧▦⊞◷▣⚙◇↗'.includes(child),
+    );
+  expect(placeholders).toEqual([]);
+});
+
+test('every icon the app names exists in the bundled font subset', () => {
+  const source = fs.readFileSync(
+    require.resolve('../App.tsx'),
+    'utf8',
+  );
+  const named = new Set<string>();
+  for (const match of source.matchAll(/<Icon[^>]*name="([^"]+)"/g)) {
+    named.add(match[1]);
+  }
+  // Names that reach Icon through a map or a ternary: the string literals they can resolve to.
+  for (const match of source.matchAll(/'(home|card|chat|user|bell|eye|eyeOff|deposit|withdraw|send|receipt|shield|grid|clock|lock|sliders|check|chevron|close|wallet)'/g)) {
+    named.add(match[1]);
+  }
+  expect(named.size).toBeGreaterThan(10);
+  const missing = [...named].filter(name => !ICON_GLYPHS[name]);
+  // A named icon with no glyph in the subset renders as an empty box on device.
+  expect(missing).toEqual([]);
+});
+
+/**
+ * Read the codepoints a TrueType font maps, straight from its cmap table.
+ * Format 4 (segment mapping into the BMP) is what a subset of Font Awesome's Private Use Area
+ * glyphs produces; format 12 is handled too in case the subsetter is rerun on a wider range.
+ */
+function mappedCodepoints(buffer: Buffer): number[] {
+  const numTables = buffer.readUInt16BE(4);
+  let cmap = 0;
+  for (let i = 0; i < numTables; i++) {
+    const record = 12 + 16 * i;
+    if (buffer.toString('latin1', record, record + 4) === 'cmap') {
+      cmap = buffer.readUInt32BE(record + 8);
+    }
+  }
+  expect(cmap).toBeGreaterThan(0);
+  const subtables = buffer.readUInt16BE(cmap + 2);
+  const found: number[] = [];
+  for (let i = 0; i < subtables; i++) {
+    const offset = cmap + buffer.readUInt32BE(cmap + 4 + 8 * i + 4);
+    const format = buffer.readUInt16BE(offset);
+    if (format === 4) {
+      const segX2 = buffer.readUInt16BE(offset + 6);
+      const segments = segX2 / 2;
+      for (let s = 0; s < segments; s++) {
+        const end = buffer.readUInt16BE(offset + 14 + 2 * s);
+        const start = buffer.readUInt16BE(offset + 16 + segX2 + 2 * s);
+        const delta = buffer.readInt16BE(offset + 16 + 2 * segX2 + 2 * s);
+        const range = buffer.readUInt16BE(offset + 16 + 3 * segX2 + 2 * s);
+        if (range !== 0) {
+          continue; // idRangeOffset submapping: not produced by our subset
+        }
+        for (let c = start; c <= Math.min(end, 0xffff) && c !== 0xffff; c++) {
+          if ((c + delta) % 0x10000) {
+            found.push(c);
+          }
+        }
+      }
+    } else if (format === 12) {
+      const groups = buffer.readUInt32BE(offset + 12);
+      for (let g = 0; g < groups; g++) {
+        const base = offset + 16 + 12 * g;
+        const start = buffer.readUInt32BE(base);
+        const end = buffer.readUInt32BE(base + 4);
+        for (let c = start; c <= end; c++) {
+          found.push(c);
+        }
+      }
+    }
+  }
+  return found;
+}
+
+test('every mapped icon is present in the bundled font subset', () => {
+  const font = fs.readFileSync(path.join(__dirname, '..', 'assets', 'fonts', 'airlipa-fa7.ttf'));
+  const supported = new Set(mappedCodepoints(font));
+  const used = Object.values(ICON_GLYPHS).map(glyph => glyph.codePointAt(0) as number);
+  expect(used.length).toBeGreaterThan(10);
+  // A codepoint missing from the font renders as a box on device, and nothing in JS warns about it.
+  expect(used.filter(cp => !supported.has(cp))).toEqual([]);
+  // Font Awesome icons live in the Private Use Area, never in reachable text. The 7.x set runs
+  // from E000 up, so a lower bound of F000 would reject the newer additions.
+  used.forEach(cp => {
+    expect(cp).toBeGreaterThanOrEqual(0xe000);
+    expect(cp).toBeLessThanOrEqual(0xf8ff);
+  });
+});
+
+test('the icon font is registered for both platforms', () => {
+  const repo = path.join(__dirname, '..');
+  const subset = path.join(repo, 'assets', 'fonts', 'airlipa-fa7.ttf');
+  expect(fs.existsSync(subset)).toBe(true);
+  // Android resolves fontFamily by asset file name.
+  expect(
+    fs.existsSync(path.join(repo, 'android', 'app', 'src', 'main', 'assets', 'fonts', 'airlipa-fa7.ttf')),
+  ).toBe(true);
+  // iOS: CoreText only sees a font the app bundle actually carries, so it needs the Info.plist
+  // declaration AND a copy phase. A plist entry without the build-file reference is silent.
+  const plist = fs.readFileSync(path.join(repo, 'ios', 'AirLipa', 'Info.plist'), 'utf8');
+  expect(plist).toContain('UIAppFonts');
+  expect(plist).toContain('airlipa-fa7.ttf');
+  const pbx = fs.readFileSync(
+    path.join(repo, 'ios', 'AirLipa.xcodeproj', 'project.pbxproj'),
+    'utf8',
+  );
+  expect(pbx).toContain('airlipa-fa7.ttf */ = {isa = PBXFileReference');
+  const resources = pbx.slice(
+    pbx.indexOf('Begin PBXResourcesBuildPhase'),
+    pbx.indexOf('End PBXResourcesBuildPhase'),
+  );
+  expect(resources).toMatch(/airlipa-fa7\.ttf in Resources/);
+  // A subset, not the whole family: the full solid font is ~327 KB.
+  expect(fs.statSync(subset).size).toBeLessThan(20_000);
+  // The Android asset is a copy of the master, so the two must not drift apart.
+  expect(
+    fs.readFileSync(path.join(repo, 'android', 'app', 'src', 'main', 'assets', 'fonts', 'airlipa-fa7.ttf')),
+  ).toEqual(fs.readFileSync(subset));
 });
