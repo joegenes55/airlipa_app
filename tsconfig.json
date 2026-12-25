@@ -1,5 +1,8 @@
 {
+  // App code is checked with the React Native base config, which pins `types: ["jest"]` so Node
+  // globals never leak into the app. Tests run under tsconfig.test.json instead, which widens
+  // `types` to include Node; they are excluded here so the two programs stay separate.
   "extends": "@react-native/typescript-config",
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["**/node_modules", "**/Pods"]
+  "exclude": ["**/node_modules", "**/Pods", "__tests__"]
 }

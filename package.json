@@ -8,12 +8,14 @@
     "ios:clear-prebuild-caches": "rm -rf $HOME/Library/Caches/ReactNative",
     "lint": "eslint .",
     "start": "react-native start",
-    "test": "jest"
+    "test": "jest",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
+    "@react-native/new-app-screen": "0.89.0",
+    "qrcode-generator": "^2.0.4",
     "react": "19.3.0",
     "react-native": "0.89.0",
-    "@react-native/new-app-screen": "0.89.0",
     "react-native-safe-area-context": "^5.5.2"
   },
   "devDependencies": {

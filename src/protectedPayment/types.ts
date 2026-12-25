@@ -442,6 +442,40 @@ export type DisputeCase = {
   evidenceRefs: string[];
 };
 
+/**
+ * Outbound sharing of a protected-payment agreement (§ Protected Checkout Link pattern).
+ * A grant is a *capability*, not a copy of the record: it carries no terms text, no state and no
+ * party identifiers, so it cannot assert anything about funds. State is always read from the
+ * authoritative record at open time, which is what keeps every channel on one state machine.
+ */
+export type ShareChannel = 'QR' | 'WHATSAPP' | 'SMS' | 'LINK';
+
+/** Least-privilege scopes. Nothing here can move money or change state. */
+export type ShareScope = 'VIEW_TERMS' | 'VIEW_AND_ACCEPT' | 'VIEW_AND_DISPUTE';
+
+export type ShareGrant = {
+  grantId: string;
+  /** Signed, expiring capability token. Never derived from customer data. */
+  token: string;
+  protectedPaymentId: string;
+  /** Non-sequential reference, safe to read aloud in assisted support. */
+  humanReference: string;
+  /**
+   * Terms version the recipient is entitled to see. A later version is never disclosed through
+   * an earlier grant (§6.2 versioned terms).
+   */
+  termsVersion: number;
+  scope: ShareScope;
+  channel: ShareChannel;
+  issuedAt: string;
+  expiresAt: string;
+  ttlSeconds: number;
+  issuedByPartyId: string;
+  /** Integrity display for the snapshot; the snapshot itself is fetched from evidence storage. */
+  snapshotHash: string;
+  revokedAt?: string;
+};
+
 export type AuditEvent = {
   eventId: string;
   protectedPaymentId: string;
@@ -456,6 +490,9 @@ export type AuditEvent = {
   at: string;
   idempotencyKey: string;
   journalIds: string[];
+  /** §6.3.8: every material action records the channel and device/service identity. */
+  channel?: ShareChannel;
+  deviceOrSessionEvidence?: string;
 };
 
 export type OutboxEvent = {
@@ -468,6 +505,8 @@ export type OutboxEvent = {
     | 'protected-payment.dispute-frozen.v1'
     | 'protected-payment.dispute-withdrawn.v1'
     | 'protected-payment.terms-accepted.v1'
+    | 'protected-payment.agreement-shared.v1'
+    | 'protected-payment.agreement-share-revoked.v1'
     | 'protected-payment.expired.v1'
     | 'protected-payment.cancelled.v1'
     | 'protected-payment.funding-exception.v1'
@@ -539,6 +578,8 @@ export type RejectionCode =
   | 'LEDGER_UNBALANCED'
   | 'IMMUTABLE_FIELD'
   | 'NOT_CLOSEABLE'
+  | 'RATE_LIMITED'
+  | 'PAYLOAD_UNSAFE'
   | 'PILOT_SCOPE_BLOCKED';
 
 export type Rejection = {
@@ -604,6 +645,8 @@ export type ProtectedPayment = {
   journals: JournalHeader[];
   audit: AuditEvent[];
   outbox: OutboxEvent[];
+  /** Expiring view grants issued for this agreement (never a financial record). */
+  shareGrants: ShareGrant[];
   fundingRiskDecision?: RiskDecision;
   releaseRiskDecision?: RiskDecision;
   /**

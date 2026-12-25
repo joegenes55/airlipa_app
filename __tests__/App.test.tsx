@@ -4,7 +4,7 @@
 
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { Text } from 'react-native';
+import { Image, Linking, Text } from 'react-native';
 import App from '../App';
 
 jest.mock('react-native-safe-area-context', () =>
@@ -48,18 +48,25 @@ async function setField(
   });
 }
 
-/** True when any Text node renders `fragment`, including inside multi-child Text. */
+/** All rendered strings, with React's split children flattened back into one line each. */
+function renderedTexts(renderer: ReactTestRenderer.ReactTestRenderer): string[] {
+  const flatten = (children: unknown): string => {
+    if (Array.isArray(children)) {
+      return children.map(flatten).join('');
+    }
+    return typeof children === 'string' || typeof children === 'number'
+      ? String(children)
+      : '';
+  };
+  return renderer.root.findAllByType(Text).map(node => flatten(node.props.children));
+}
+
+/** True when any Text node renders `fragment`, across interpolated children. */
 function containsText(
   renderer: ReactTestRenderer.ReactTestRenderer,
   fragment: string,
 ) {
-  return renderer.root
-    .findAllByType(Text)
-    .some(node => {
-      const children = node.props.children;
-      const parts = Array.isArray(children) ? children : [children];
-      return parts.some(part => typeof part === 'string' && part.includes(fragment));
-    });
+  return renderedTexts(renderer).some(text => text.includes(fragment));
 }
 
 function showsText(renderer: ReactTestRenderer.ReactTestRenderer, text: string) {
@@ -157,6 +164,21 @@ test('completes a bill payment and shows its receipt', async () => {
 // Protected Payment (escrow) integration — drives the real engine through the UI.
 // ---------------------------------------------------------------------------
 
+/** Drives the real engine from the UI to a funded agreement and stops on the detail screen. */
+async function openFundedDetail(
+  renderer: ReactTestRenderer.ReactTestRenderer,
+  amount = '120000',
+) {
+  await login(renderer);
+  await pressButton(renderer, 'Protected payments');
+  await pressButton(renderer, 'Start a protected payment');
+  await setField(renderer, 'Amount in Tanzanian shillings', amount);
+  await pressButton(renderer, 'Review terms and fees');
+  await pressButton(renderer, 'Accept terms as buyer');
+  await pressButton(renderer, 'Seller accepts too (demo)');
+  await pressButton(renderer, `Pay TZS ${Number(amount).toLocaleString('en-US')}`);
+}
+
 async function login(renderer: ReactTestRenderer.ReactTestRenderer) {
   await pressButton(renderer, 'Continue to AirLipa');
   await pressButton(renderer, 'I already have an account');
@@ -243,17 +265,7 @@ test('customer-facing copy never markets the service as escrow (FR-M06-09)', asy
   };
   await loginAndOpenEscrow();
   const scan = () => {
-    const offenders = renderer.root
-      .findAllByType(Text)
-      .filter(node => {
-        const children = node.props.children;
-        const parts = Array.isArray(children) ? children : [children];
-        return parts.some(
-          part => typeof part === 'string' && /escrow/i.test(part),
-        );
-      })
-      .map(node => JSON.stringify(node.props.children));
-    expect(offenders).toEqual([]);
+    expect(renderedTexts(renderer).filter(text => /escrow/i.test(text))).toEqual([]);
   };
   scan();
 
@@ -261,4 +273,104 @@ test('customer-facing copy never markets the service as escrow (FR-M06-09)', asy
   await setField(renderer, 'Amount in Tanzanian shillings', '300000');
   await pressButton(renderer, 'Review terms and fees');
   scan();
+});
+
+// ---------------------------------------------------------------------------
+// Contract sharing — QR, WhatsApp, SMS
+// ---------------------------------------------------------------------------
+
+test('the share screen renders a real QR image for the agreement link', async () => {
+  const renderer = await renderApp();
+  await openFundedDetail(renderer);
+  await pressButton(renderer, 'Share this agreement');
+  expect(showsText(renderer, 'Send the agreement, not a promise')).toBe(true);
+
+  await pressButton(renderer, 'Create share link');
+  const qrImages = renderer.root
+    .findAllByType(Image)
+    .filter(node => String(node.props.source?.uri ?? '').startsWith('data:image/png;base64,'));
+  expect(qrImages).toHaveLength(1);
+  expect(qrImages[0].props.accessibilityLabel).toContain('QR code for https://airlipa.app/s/');
+  expect(containsText(renderer, 'This message is not proof of payment.')).toBe(true);
+});
+
+test('the WhatsApp channel previews the approved template and opens the deep link', async () => {
+  const openURL = jest
+    .spyOn(Linking, 'openURL')
+    .mockResolvedValue(undefined) as jest.MockedFunction<typeof Linking.openURL>;
+  const renderer = await renderApp();
+  await openFundedDetail(renderer);
+  await pressButton(renderer, 'Share this agreement');
+  await pressButton(renderer, 'Share by WhatsApp');
+  await setField(renderer, 'Recipient number (optional)', '0713004551');
+  await pressButton(renderer, 'Create share link');
+
+  expect(containsText(renderer, 'PP-SHARE-001/en')).toBe(true);
+  expect(containsText(renderer, 'Review the terms: https://airlipa.app/s/')).toBe(true);
+  // No surname, no ids, no account reference.
+  expect(containsText(renderer, 'Juma')).toBe(false);
+  expect(containsText(renderer, 'DST-')).toBe(false);
+
+  await pressButton(renderer, 'Open WhatsApp');
+  expect(openURL).toHaveBeenCalledTimes(1);
+  const launched = openURL.mock.calls[0][0];
+  expect(launched.startsWith('whatsapp://send?phone=255713004551&text=')).toBe(true);
+  openURL.mockRestore();
+});
+
+test('the SMS channel reports segment sizing and never embeds the number in the text', async () => {
+  const openURL = jest
+    .spyOn(Linking, 'openURL')
+    .mockResolvedValue(undefined) as jest.MockedFunction<typeof Linking.openURL>;
+  const renderer = await renderApp();
+  await openFundedDetail(renderer);
+  await pressButton(renderer, 'Share this agreement');
+  await pressButton(renderer, 'Share by SMS');
+  await setField(renderer, 'Recipient number (optional)', '0713004551');
+  await pressButton(renderer, 'Create share link');
+
+  // One billed segment, and the size is shown so the operator can see the constraint.
+  expect(containsText(renderer, '1 segment')).toBe(true);
+  expect(containsText(renderer, 'GSM-7')).toBe(true);
+  await pressButton(renderer, 'Open SMS');
+  const launched = openURL.mock.calls[0][0];
+  expect(launched.startsWith('sms:255713004551?body=')).toBe(true);
+  // The body must not carry the recipient's own number.
+  expect(decodeURIComponent(launched.split('body=')[1])).not.toContain('255713004551');
+  openURL.mockRestore();
+});
+
+test('a revoked link stops resolving in the recipient preview', async () => {
+  const renderer = await renderApp();
+  await openFundedDetail(renderer);
+  await pressButton(renderer, 'Share this agreement');
+  await pressButton(renderer, 'Create share link');
+  await pressButton(renderer, 'Preview what they see');
+  expect(containsText(renderer, 'Protected payment PP-')).toBe(true);
+  // A viewer sees the live state, not whatever state the link was created in.
+  expect(containsText(renderer, 'sha256')).toBe(true);
+
+  await pressButton(renderer, 'Back to sharing');
+  await pressButton(renderer, 'Revoke QR link');
+  await pressButton(renderer, 'Preview what they see');
+  expect(containsText(renderer, 'withdrawn by the person who sent it')).toBe(true);
+});
+
+test('share rate limiting surfaces the rejection instead of failing silently', async () => {
+  const renderer = await renderApp();
+  await openFundedDetail(renderer);
+  await pressButton(renderer, 'Share this agreement');
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await pressButton(renderer, 'Create share link');
+    await pressButton(renderer, 'Create share link');
+  }
+  expect(containsText(renderer, 'agreement shares per')).toBe(true);
+});
+
+test('shared screens carry no commercial escrow wording', async () => {
+  const renderer = await renderApp();
+  await openFundedDetail(renderer);
+  await pressButton(renderer, 'Share this agreement');
+  await pressButton(renderer, 'Create share link');
+  expect(renderedTexts(renderer).filter(text => /escrow/i.test(text))).toEqual([]);
 });

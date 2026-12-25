@@ -185,3 +185,38 @@ export function customerStatusLine(
 }
 
 export type { CommandOutcome, Dimensions, EscrowTerms };
+
+export * from './share';
+export * from './qr';
+
+/**
+ * Presentation view over the engine's read-only share projection. The engine returns machine
+ * states; label mapping lives here so `engine.ts` never imports this module (that would be a
+ * cycle) and so every channel renders the same words for a given state — which is the whole point
+ * of the channel-parity rule. A recipient sees the neutral customer copy for the state, never a
+ * party-specific balance.
+ */
+export function describeSharedAgreement(
+  engine: ProtectedPaymentEngine,
+  token: string,
+  nowIso?: string,
+): {
+  status: 'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'UNKNOWN_TOKEN';
+  message: string;
+  stateLabel?: string;
+  statusLine?: string;
+  view?: ReturnType<ProtectedPaymentEngine['openSharedAgreement']>['view'];
+} {
+  const result = engine.openSharedAgreement(token, nowIso);
+  if (result.status !== 'ACTIVE' || result.view === undefined) {
+    return { status: result.status, message: result.message };
+  }
+  const stage = stageFor(result.view.state);
+  return {
+    status: result.status,
+    message: result.message,
+    stateLabel: stage.label,
+    statusLine: stage.customerCopy,
+    view: result.view,
+  };
+}

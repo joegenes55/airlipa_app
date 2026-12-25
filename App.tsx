@@ -1,7 +1,9 @@
 import React, { ReactNode, useEffect, useMemo, useState } from 'react';
 import {
   Image,
+  Linking,
   Pressable,
+  Share,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -24,6 +26,15 @@ import {
   schedulerActor,
   stageFor,
   customerStatusLine,
+  buildLaunchUri,
+  describeSharedAgreement,
+  encodeQrPng,
+  isGrantUsable,
+  isValidMsisdn,
+  shareScopeLabel,
+  shortLinkFor,
+  smsSegmentCount,
+  TTL_CHOICES,
   BUYER,
   CHART_OF_ACCOUNTS,
 } from './src/protectedPayment';
@@ -32,6 +43,9 @@ import type {
   Dimensions,
   JournalHeader,
   ProtectedPayment,
+  ShareChannel,
+  ShareGrant,
+  ShareScope,
 } from './src/protectedPayment/types';
 
 type Screen =
@@ -70,6 +84,8 @@ type Screen =
   | 'escrow-active'
   | 'escrow-dispute'
   | 'escrow-ledger'
+  | 'escrow-share'
+  | 'escrow-verify'
   | 'security'
   | 'security-pin'
   | 'trusted-devices'
@@ -226,6 +242,16 @@ function AppContent() {
   const [disputeDetail, setDisputeDetail] = useState('');
   const [engineMessage, setEngineMessage] = useState('');
   const [activePpId, setActivePpId] = useState<string | null>(null);
+  const [previewToken, setPreviewToken] = useState('');
+  const [shareSheet, setShareSheet] = useState<ShareSheetState>({
+    channel: 'QR',
+    ttlSeconds: 86_400,
+    scope: 'VIEW_TERMS',
+    language: 'en',
+    phone: '',
+    issued: null,
+    note: '',
+  });
   /**
    * The engine owns all protected-payment truth. React only re-renders when the
    * aggregate version changes, so no screen can cache a stale balance (§6.6.3).
@@ -289,6 +315,8 @@ function AppContent() {
       'escrow-active': 'escrow',
       'escrow-dispute': 'escrow-active',
       'escrow-ledger': 'escrow-active',
+      'escrow-share': 'escrow-active',
+      'escrow-verify': 'escrow-share',
       security: 'more',
       'security-pin': 'security',
       'trusted-devices': 'security',
@@ -828,6 +856,7 @@ function AppContent() {
               accessibilityLabel={`Open protected payment ${focus.humanReference}`}
               onPress={() => {
                 setActivePpId(focus.escrowId);
+                setShareSheet(current => ({ ...current, issued: null, note: '' }));
                 setScreen('escrow-active');
               }}
               style={styles.ppFocusCard}>
@@ -1766,6 +1795,108 @@ function AppContent() {
       </>,
       { onBack: goBack },
     );
+  } else if (screen === 'escrow-share') {
+    content =
+      activePp !== null && activePp !== undefined ? (
+        <AgreementShare
+          payment={activePp}
+          engine={engine}
+          sheet={shareSheet}
+          onPatch={patch => setShareSheet(current => ({ ...current, ...patch }))}
+          onBack={goBack}
+          onPreview={token => {
+            setPreviewToken(token);
+            setScreen('escrow-verify');
+          }}
+        />
+      ) : (
+        page('SHARE AGREEMENT', <EmptyState title="Nothing to share" message="Start a protected payment first." />, { onBack: goBack })
+      );
+  } else if (screen === 'escrow-verify') {
+    const shared = describeSharedAgreement(engine, previewToken);
+    content = page(
+      'SHARED AGREEMENT',
+      <>
+        <Text style={styles.pageTitle}>
+          {shared.view === undefined
+            ? 'This link is no longer valid'
+            : `Protected payment ${shared.view.humanReference}`}
+        </Text>
+        <Text style={styles.mutedText}>
+          You are viewing a link someone shared with you. It shows the live record — reading it
+          changes nothing and pays no one.
+        </Text>
+        {shared.status !== 'ACTIVE' && (
+          <View style={styles.ppWarning}>
+            <Text style={styles.ppWarningText}>
+              {shared.message} ({shared.status.replace('_', ' ').toLowerCase()})
+            </Text>
+          </View>
+        )}
+        {shared.view !== undefined && (
+          <>
+            <View style={styles.ppVerifyHeader}>
+              <Text style={styles.ppVerifyKicker}>
+                {shared.view.currency} · {shared.view.state.replace(/_/g, ' ').toLowerCase()}
+              </Text>
+              <Text style={styles.ppVerifyAmount}>
+                {shared.view.requiredAmount.toLocaleString('en-US')}
+              </Text>
+              <Text style={styles.ppVerifyState}>{shared.statusLine}</Text>
+            </View>
+            <SectionHeading title="Agreement details" />
+            <View style={styles.ppSummaryCard}>
+              <View style={styles.ppSummaryRow}>
+                <View style={styles.ppSummaryItem}>
+                  <Text style={styles.ppSummaryLabel}>STATE</Text>
+                  <Text style={styles.ppSummaryValue}>{shared.stateLabel}</Text>
+                </View>
+                <View style={styles.ppSummaryDivider} />
+                <View style={styles.ppSummaryItem}>
+                  <Text style={styles.ppSummaryLabel}>YOU MAY</Text>
+                  <Text style={styles.ppSummaryValue}>
+                    {shared.view.canAccept
+                      ? 'Accept'
+                      : shared.view.canDispute
+                        ? 'Raise a dispute'
+                        : 'Read only'}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.ppSummaryDivider} />
+              <View style={styles.ppSummaryItem}>
+                <Text style={styles.ppSummaryLabel}>LINK SENT</Text>
+                <Text style={styles.ppSummaryNote}>
+                  {shared.view.channel} · valid until{' '}
+                  {new Date(shared.view.expiresAt).toLocaleString('en-GB')}
+                </Text>
+              </View>
+              <View style={styles.ppSummaryDivider} />
+              <View style={styles.ppSummaryItem}>
+                <Text style={styles.ppSummaryLabel}>TERMS SNAPSHOT</Text>
+                <Text style={styles.ppSummaryNote}>
+                  v{shared.view.termsVersion} · sha256 {shared.view.snapshotFingerprint}…
+                </Text>
+              </View>
+            </View>
+            {shared.view.termsSuperseded && (
+              <View style={styles.ppWarning}>
+                <Text style={styles.ppWarningText}>
+                  These terms (v{shared.view.grantedTermsVersion}) have been replaced by a newer
+                  version. Do not act on the copy you were sent — this page shows the current one.
+                </Text>
+              </View>
+            )}
+            <InfoBanner
+              title="Not proof of payment"
+              message="A shared link, message or screenshot is supporting information only. Money is protected when the licensed partner confirms it, and that is what this page reflects."
+            />
+          </>
+        )}
+        <SecondaryButton title="Back to sharing" onPress={goBack} />
+      </>,
+      { onBack: goBack },
+    );
   } else if (screen === 'escrow-ledger') {
     content = page(
       'LEDGER AND AUDIT',
@@ -1815,6 +1946,7 @@ function AppContent() {
         onBack={goBack}
         onOpenDispute={() => setScreen('escrow-dispute')}
         onOpenLedger={() => setScreen('escrow-ledger')}
+        onOpenShare={() => setScreen('escrow-share')}
         onShow={reference => {
           setActivePpId(reference);
           bump();
@@ -2847,6 +2979,333 @@ const STAGE_ORDER: AggregateState[] = [
   'SETTLED',
 ];
 
+const CHANNELS: Array<{ id: ShareChannel; label: string; hint: string }> = [
+  { id: 'QR', label: 'QR code', hint: 'Show on screen, or print and attach to the parcel' },
+  { id: 'WHATSAPP', label: 'WhatsApp', hint: 'Opens WhatsApp with the approved message ready' },
+  { id: 'SMS', label: 'SMS', hint: 'Opens your messaging app with one segment' },
+];
+
+const SCOPES: Array<{ id: ShareScope; label: string }> = [
+  { id: 'VIEW_TERMS', label: 'Read only' },
+  { id: 'VIEW_AND_ACCEPT', label: 'Can accept' },
+  { id: 'VIEW_AND_DISPUTE', label: 'Can dispute' },
+];
+
+/**
+ * Agreement sharing. Everything here is a *view* capability: the engine refuses to let a share
+ * touch a journal, an allocation or the version, and the rendered copy goes through the same
+ * payload-safety gate the server would apply. A forwarded screenshot of any of this is never
+ * proof of payment, because the artifact carries no state — the link re-reads the record.
+ */
+/** Everything the share sheet holds. Hoisted to App so navigating to the recipient preview and
+ * back does not silently discard a link the user has already created. */
+export type ShareSheetState = {
+  channel: ShareChannel;
+  ttlSeconds: number;
+  scope: ShareScope;
+  language: 'en' | 'sw';
+  phone: string;
+  issued: IssuedShare | null;
+  note: string;
+};
+
+export type IssuedShare = {
+  grant: ShareGrant;
+  text: string;
+  uri: string;
+  templateId: string;
+};
+
+function AgreementShare({
+  payment,
+  engine,
+  sheet,
+  onPatch,
+  onBack,
+  onPreview,
+}: {
+  payment: ProtectedPayment;
+  engine: ProtectedPaymentEngine;
+  sheet: ShareSheetState;
+  onPatch: (patch: Partial<ShareSheetState>) => void;
+  onBack: () => void;
+  onPreview: (token: string) => void;
+}) {
+  const { channel, ttlSeconds, scope, language, phone, issued } = sheet;
+  const note = sheet.note;
+  const setNote = (value: string) => onPatch({ note: value });
+
+  const activeChannel = CHANNELS.find(item => item.id === channel)!;
+  const live = engine.get(payment.escrowId) ?? payment;
+  const grants = live.shareGrants;
+
+  const qr = useMemo(() => {
+    if (issued === null) {
+      return null;
+    }
+    return encodeQrPng(issued.uri, { scale: 6, quietZone: 4 });
+  }, [issued]);
+
+  const sizing = useMemo(() => smsSegmentCount(issued?.text ?? ''), [issued]);
+
+  const issue = () => {
+    if (channel !== 'QR' && phone !== '' && !isValidMsisdn(phone)) {
+      setNote('Enter a reachable number, e.g. 0713 004 551 or +255 713 004 551.');
+      return;
+    }
+    const result = engine.shareAgreement({
+      envelope: envelope(live, buyerActor, `share via ${channel}`),
+      channel,
+      scope,
+      language,
+      ttlSeconds,
+      deviceOrSessionEvidence: 'device:airlipa-app',
+    });
+    if (!result.ok || result.grant === undefined || result.message === undefined) {
+      setNote(result.rejection?.message ?? 'This share was blocked.');
+      return;
+    }
+    onPatch({
+      note: '',
+      issued: {
+        grant: result.grant,
+        text: result.message,
+        uri: result.uri ?? shortLinkFor(result.grant),
+        templateId: result.templateId ?? '',
+      },
+    });
+  };
+
+  const openChannel = async () => {
+    if (issued === null) {
+      return;
+    }
+    // Composed here, not by the engine: the recipient address the user typed is deliberately
+    // never sent to the agreement record, so it must be re-attached only on this device.
+    const launch = buildLaunchUri(channel, issued.text, phone);
+    try {
+      await Linking.openURL(launch.uri);
+    } catch {
+      // WhatsApp is not installed, or the platform rejected the custom scheme. Fall back to the
+      // universal link once, then stop quietly: the message text is already visible on screen, so
+      // a user on a device without the app can still copy and send it.
+      const fallback = launch.fallbackUri;
+      if (fallback !== launch.uri) {
+        try {
+          await Linking.openURL(fallback);
+          setNote('App link unavailable — opened in the browser instead.');
+          return;
+        } catch {
+          setNote('Could not open that app. The message and link above can be sent manually.');
+          return;
+        }
+      }
+      setNote('Could not open that app. The message and link above can be sent manually.');
+    }
+  };
+
+  const systemShare = async () => {
+    if (issued === null) {
+      return;
+    }
+    try {
+      await Share.share({ message: `${issued.text}\n${issued.uri}` });
+    } catch {
+      setNote('Sharing was cancelled.');
+    }
+  };
+
+  return (
+    <Page title="SHARE AGREEMENT" onBack={onBack}>
+      <Text style={styles.pageTitle}>Send the agreement, not a promise</Text>
+      <Text style={styles.mutedText}>
+        {live.humanReference} · {live.terms.requiredAmount.toLocaleString('en-US')}{' '}
+        {live.currency}
+      </Text>
+
+      <SectionHeading title="How do you want to send it?" />
+      <View style={styles.ppSegRow}>
+        {CHANNELS.map(item => (
+          <Pressable
+            key={item.id}
+            accessibilityRole="button"
+            accessibilityLabel={`Share by ${item.label}`}
+            onPress={() => {
+              onPatch({ channel: item.id, issued: null, note: '' });
+            }}
+            style={[styles.ppSeg, channel === item.id && styles.ppSegActive]}>
+            <Text style={[styles.ppSegText, channel === item.id && styles.ppSegTextActive]}>
+              {item.label.toUpperCase()}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      <Text style={styles.ppHint}>{activeChannel.hint}</Text>
+
+      <SectionHeading title="Link settings" />
+      <View style={styles.ppSegRow}>
+        {TTL_CHOICES.map(item => (
+          <Pressable
+            key={item.seconds}
+            accessibilityRole="button"
+            accessibilityLabel={`Link valid for ${item.label}`}
+            onPress={() => onPatch({ ttlSeconds: item.seconds })}
+            style={[styles.ppChip, ttlSeconds === item.seconds && styles.ppChipActive]}>
+            <Text style={styles.ppChipText}>{item.label}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <View style={styles.ppSegRow}>
+        {SCOPES.map(item => (
+          <Pressable
+            key={item.id}
+            accessibilityRole="button"
+            accessibilityLabel={`Scope ${item.label}`}
+            onPress={() => onPatch({ scope: item.id })}
+            style={[styles.ppChip, scope === item.id && styles.ppChipActive]}>
+            <Text style={styles.ppChipText}>{item.label}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <View style={styles.ppSegRow}>
+        {(['en', 'sw'] as const).map(code => (
+          <Pressable
+            key={code}
+            accessibilityRole="button"
+            accessibilityLabel={`Message language ${code === 'en' ? 'English' : 'Kiswahili'}`}
+            onPress={() => onPatch({ language: code })}
+            style={[styles.ppChip, language === code && styles.ppChipActive]}>
+            <Text style={styles.ppChipText}>{code === 'en' ? 'English' : 'Kiswahili'}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <Text style={styles.ppHint}>
+        {shareScopeLabel(scope)} · the link always shows the current state of the agreement
+      </Text>
+
+      {channel !== 'QR' && (
+        <Field
+          label="Recipient number (optional)"
+          value={phone}
+          onChangeText={value => onPatch({ phone: value })}
+          placeholder="0713 004 551"
+          keyboardType="phone-pad"
+        />
+      )}
+
+      <PrimaryButton title="Create share link" onPress={issue} />
+
+      {note !== '' && (
+        <Text accessibilityRole="alert" style={styles.errorMessage}>
+          {note}
+        </Text>
+      )}
+
+      {issued !== null && qr !== null && (
+        <>
+          {channel === 'QR' && (
+            <>
+              <SectionHeading title="Show this code" />
+              <View style={styles.ppQrCard}>
+                <Image
+                  accessibilityLabel={`QR code for ${issued.uri}`}
+                  source={{ uri: qr.dataUri }}
+                  style={styles.ppQrImage}
+                  resizeMode="contain"
+                />
+                <Text style={styles.ppQrCaption}>{issued.text}</Text>
+              </View>
+            </>
+          )}
+          <SectionHeading title={channel === 'QR' ? 'The link' : 'Message preview'} />
+          <View style={styles.ppBubble}>
+            <Text style={styles.ppBubbleText}>{issued.text}</Text>
+            <Text style={styles.ppBubbleLink}>{issued.uri}</Text>
+          </View>
+          <Text style={styles.ppMetaLine}>
+            {issued.templateId} · expires{' '}
+            {new Date(issued.grant.expiresAt).toLocaleString('en-GB')} ·{' '}
+            {sizing.encoding === 'UCS-2' ? 'UCS-2' : 'GSM-7'} {sizing.chars} chars /{' '}
+            {sizing.segments} segment{sizing.segments === 1 ? '' : 's'}
+          </Text>
+
+          <View style={styles.ppActionRow}>
+            {channel !== 'QR' && (
+              <PpAction
+                label={channel === 'WHATSAPP' ? 'Open WhatsApp' : 'Open SMS'}
+                onPress={openChannel}
+              />
+            )}
+            <PpAction label="More apps" tone="ghost" onPress={systemShare} />
+            <PpAction
+              label="Preview what they see"
+              tone="ghost"
+              onPress={() => onPreview(issued.grant.token)}
+            />
+          </View>
+        </>
+      )}
+
+      {grants.length > 0 && (
+        <>
+          <SectionHeading title="Links you have sent" />
+          {grants.map(grant => {
+            const usable = isGrantUsable(grant, engine.isoNow());
+            return (
+              <View key={grant.grantId} style={styles.ppGrantRow}>
+                <View style={styles.ppGrantBody}>
+                  <Text style={styles.ppGrantTitle}>
+                    {grant.channel} · {shareScopeLabel(grant.scope)}
+                  </Text>
+                  <Text style={styles.ppGrantMeta}>
+                    {new Date(grant.issuedAt).toLocaleString('en-GB')} →{' '}
+                    {new Date(grant.expiresAt).toLocaleString('en-GB')}
+                  </Text>
+                </View>
+                <Text style={[styles.ppGrantStatus, usable && styles.ppGrantStatusActive]}>
+                  {grant.revokedAt !== undefined ? 'REVOKED' : usable ? 'ACTIVE' : 'EXPIRED'}
+                </Text>
+                {usable && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Revoke ${grant.channel} link`}
+                    onPress={() => {
+                      const outcome = engine.revokeShareGrant({
+                        envelope: envelope(engine.get(payment.escrowId)!, buyerActor, 'revoke share'),
+                        grantId: grant.grantId,
+                        deviceOrSessionEvidence: 'device:airlipa-app',
+                      });
+                      if (!outcome.ok) {
+                        setNote(outcome.rejection?.message ?? 'Could not revoke.');
+                      }
+                    }}
+                    style={styles.ppRevoke}>
+                    <Text style={styles.ppRevokeText}>REVOKE</Text>
+                  </Pressable>
+                )}
+              </View>
+            );
+          })}
+        </>
+      )}
+
+      <InfoBanner
+        title="What this link is"
+        message="A way for someone to read the agreement you are both bound by. The record, the licensed partner’s confirmation and the ledger stay authoritative — not the message, and not a screenshot of it."
+      />
+      <InfoBanner
+        title="What this link is not"
+        message="It is not proof of payment, not a receipt and not a wallet. It does not move money, and it never changes the agreement. It expires, and you can revoke it at any time."
+      />
+      <Text style={styles.ppLegalNote}>
+        The link contains a capability token only — no phone numbers, account references or
+        identity details. The recipient number you type stays on your device and is never written
+        to the agreement’s audit trail.
+      </Text>
+    </Page>
+  );
+}
+
 function PpListCard({
   payment,
   onPress,
@@ -3028,6 +3487,7 @@ function PpDetail({
   onBack,
   onOpenDispute,
   onOpenLedger,
+  onOpenShare,
   onShow,
 }: {
   payment: ProtectedPayment;
@@ -3038,6 +3498,7 @@ function PpDetail({
   onBack: () => void;
   onOpenDispute: () => void;
   onOpenLedger: () => void;
+  onOpenShare: () => void;
   onShow: (id: string) => void;
 }) {
   const stage = stageFor(payment.state);
@@ -3455,6 +3916,7 @@ function PpDetail({
           message={`${payment.reconciliationCase.cause} · TZS ${payment.reconciliationCase.differenceAmount.toLocaleString('en-US')} · owner ${payment.reconciliationCase.owner}${payment.reconciliationCase.resolvedAt ? ' · resolved' : ''}`}
         />
       )}
+      <SecondaryButton title="Share this agreement" onPress={onOpenShare} />
       <SecondaryButton title="Open ledger and audit trail" onPress={onOpenLedger} />
       <View style={styles.ppFooterSpacer} />
       <Text style={styles.ppLegalNote}>
@@ -5170,6 +5632,187 @@ const styles = StyleSheet.create({
   },
   ppFooterSpacer: {
     height: 8,
+  },
+  ppSegRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 6,
+  },
+  ppSeg: {
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+    backgroundColor: colors.surface,
+    borderRadius: 10,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+  },
+  ppSegActive: {
+    backgroundColor: colors.ink,
+    borderColor: colors.ink,
+  },
+  ppSegText: {
+    color: colors.navy,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+  },
+  ppSegTextActive: {
+    color: colors.surface,
+  },
+  ppChip: {
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+    backgroundColor: colors.surface,
+    borderRadius: 999,
+    paddingVertical: 8,
+    paddingHorizontal: 13,
+  },
+  ppChipActive: {
+    backgroundColor: colors.claySoft,
+    borderColor: colors.clay,
+  },
+  ppChipText: {
+    color: colors.ink,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  ppHint: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 8,
+  },
+  ppQrCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+    padding: 18,
+    alignItems: 'center',
+  },
+  ppQrImage: {
+    width: 216,
+    height: 216,
+    backgroundColor: '#FFFFFF',
+  },
+  ppQrCaption: {
+    color: colors.navy,
+    fontSize: 12,
+    lineHeight: 18,
+    textAlign: 'center',
+    marginTop: 14,
+  },
+  ppBubble: {
+    backgroundColor: colors.cream,
+    borderRadius: 14,
+    borderLeftWidth: 3,
+    borderLeftColor: colors.clay,
+    padding: 16,
+  },
+  ppBubbleText: {
+    color: colors.ink,
+    fontSize: 13,
+    lineHeight: 20,
+  },
+  ppBubbleLink: {
+    color: colors.clay,
+    fontSize: 13,
+    fontWeight: '700',
+    marginTop: 10,
+  },
+  ppMetaLine: {
+    color: colors.muted,
+    fontSize: 11,
+    marginTop: 8,
+  },
+  ppActionRow: {
+    marginTop: 14,
+  },
+  ppGrantRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+    padding: 13,
+    marginBottom: 8,
+  },
+  ppGrantBody: {
+    flex: 1,
+    marginRight: 8,
+  },
+  ppGrantTitle: {
+    color: colors.ink,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  ppGrantMeta: {
+    color: colors.muted,
+    fontSize: 11,
+    marginTop: 3,
+  },
+  ppGrantStatus: {
+    color: colors.muted,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1,
+    marginRight: 10,
+  },
+  ppGrantStatusActive: {
+    color: colors.clay,
+  },
+  ppRevoke: {
+    borderWidth: 1,
+    borderColor: colors.inkHairline,
+    borderRadius: 8,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+  },
+  ppRevokeText: {
+    color: colors.navy,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1,
+  },
+  ppVerifyHeader: {
+    backgroundColor: colors.ink,
+    borderRadius: 16,
+    padding: 18,
+    marginTop: 14,
+  },
+  ppVerifyKicker: {
+    color: colors.gold,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.6,
+  },
+  ppVerifyAmount: {
+    color: colors.surface,
+    fontSize: 27,
+    fontWeight: '800',
+    letterSpacing: -0.6,
+    marginTop: 8,
+  },
+  ppVerifyState: {
+    color: colors.whiteSoft,
+    fontSize: 13,
+    marginTop: 6,
+  },
+  ppWarning: {
+    backgroundColor: colors.claySoft,
+    borderRadius: 12,
+    padding: 14,
+    marginTop: 14,
+    borderWidth: 1,
+    borderColor: colors.clay,
+  },
+  ppWarningText: {
+    color: colors.clay,
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 19,
   },
   ppLegalNote: {
     color: colors.muted,

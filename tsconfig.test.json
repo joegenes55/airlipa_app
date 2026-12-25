@@ -1,0 +1,9 @@
+{
+  // Companion config for the test suite only. The PNG/zlib assertions legitimately use Node, and
+  // this keeps that out of the app program rather than loosening the app's own compiler options.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["jest", "node"]
+  },
+  "include": ["__tests__/**/*.ts", "__tests__/**/*.tsx", "src/**/*.ts", "App.tsx", "index.ts"]
+}
