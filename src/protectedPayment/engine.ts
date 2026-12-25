@@ -25,6 +25,19 @@ import {
   RawProviderStatus,
 } from './provider';
 import {
+  DEFAULT_GRANT_TTL_SECONDS,
+  SHARE_RATE_LIMIT,
+  SHARE_RATE_WINDOW_SECONDS,
+  buildLaunchUri,
+  canonicalRecordUri,
+  firstGivenName,
+  inspectSharePayload,
+  isGrantUsable,
+  issueShareGrant,
+  renderShareMessage,
+  shortLinkFor,
+} from './share';
+import {
   AccountCode,
   Actor,
   AggregateState,
@@ -47,6 +60,9 @@ import {
   Rejection,
   RejectionError,
   RiskDecision,
+  ShareChannel,
+  ShareGrant,
+  ShareScope,
   TERMINAL_STATES,
   money,
 } from './types';
@@ -60,6 +76,14 @@ export type EngineConfig = {
   /** UC-012: reminders are rate-limited, and are never a release authority. */
   reminderLimitPerWindow: number;
   reminderWindowSeconds: number;
+  /** Shares are outbound notifications, so they are rate limited exactly like reminders. */
+  shareLimitPerWindow: number;
+  shareWindowSeconds: number;
+  /**
+   * Stand-in for the server-side capability-signing key. A pilot has no secrets store; in
+   * production this is a KMS-held HMAC key and the value never reaches the client.
+   */
+  shareSecret: string;
   /** §6.15 pilot scope: auto-release disabled unless its controls are explicitly approved. */
   autoReleasePolicyApproved: boolean;
   /** §6.15 pilot scope: full-order protection only; milestone/partial is not activated. */
@@ -72,6 +96,9 @@ const DEFAULT_CONFIG: EngineConfig = {
   makerCheckerThreshold: 250_000,
   reminderLimitPerWindow: 3,
   reminderWindowSeconds: 86_400,
+  shareLimitPerWindow: SHARE_RATE_LIMIT,
+  shareWindowSeconds: SHARE_RATE_WINDOW_SECONDS,
+  shareSecret: 'pilot-only-shared-secret-never-use-in-production',
   autoReleasePolicyApproved: false,
   milestoneAllocationEnabled: false,
 };
@@ -184,6 +211,7 @@ export class ProtectedPaymentEngine {
   readonly dispatcher: OutboxDispatcher;
   private readonly idempotency = new Map<string, { hash: string; journalIds: string[] }>();
   private readonly reminders = new Map<string, number[]>();
+  private readonly shareTimes = new Map<string, number[]>();
   private readonly config: EngineConfig;
   private sequence = 0;
   private timeSeconds = 1_700_000_000;
@@ -315,6 +343,7 @@ export class ProtectedPaymentEngine {
       journals: [],
       audit: [],
       outbox: [],
+      shareGrants: [],
       acceptanceDeadline: { instant: terms.acceptanceDeadline, version: 1, adjustments: [] },
       createdAt: this.isoNow(),
       updatedAt: this.isoNow(),
@@ -1512,6 +1541,307 @@ export class ProtectedPaymentEngine {
   }
 
   // -------------------------------------------------------------------------
+  // Protected Checkout Link — sharing the agreement over QR, WhatsApp and SMS
+  // -------------------------------------------------------------------------
+
+  /**
+   * Issues an expiring view grant for the agreement and renders the approved template for one
+   * channel. The recipient opens a *link to the record*; nothing about the money travels in the
+   * message, so a forwarded screenshot can never assert that funding happened (§ confirmed
+   * funding) and QR, WhatsApp, SMS and web all resolve to this same aggregate (§ channel parity).
+   *
+   * Non-financial by construction, exactly like UC-012 reminders: no journal, no allocation
+   * change, no payable, no provider instruction, no state transition and no version bump.
+   * `expectedVersion` is still checked — not to guard money, but so a party cannot share a terms
+   * version they are not currently looking at.
+   */
+  shareAgreement(input: {
+    envelope: CommandEnvelope;
+    channel: ShareChannel;
+    scope?: ShareScope;
+    language?: 'en' | 'sw';
+    ttlSeconds?: number;
+    deviceOrSessionEvidence: string;
+  }): ShareOutcome {
+    const aggregate = this.require(input.envelope.protectedPaymentId);
+    const draft = this.clone(aggregate);
+    const actor = input.envelope.actor;
+
+    // Least privilege (BPA-PER-01): parties to this agreement, or finance operations.
+    const isParty =
+      actor.id === draft.terms.buyerPartyId || actor.id === draft.terms.sellerPartyId;
+    if (!isParty && actor.role !== 'FINANCE_OPS') {
+      return {
+        ...this.abort(aggregate, {
+          code: 'UNAUTHORIZED_ACTOR',
+          message: 'Only a party to this agreement or finance operations may share it.',
+        }),
+      };
+    }
+    if (input.envelope.expectedVersion !== aggregate.version) {
+      return {
+        ...this.abort(aggregate, {
+          code: 'STALE_VERSION',
+          message:
+            'The agreement changed since this screen was opened. Re-read it before sharing.',
+          refreshVersion: aggregate.version,
+        }),
+      };
+    }
+
+    // Shares are outbound messages, so they inherit the UC-012 rate-limit discipline.
+    const recent = (this.shareTimes.get(draft.escrowId) ?? []).filter(
+      atSeconds => this.timeSeconds - atSeconds < this.config.shareWindowSeconds,
+    );
+    if (recent.length >= this.config.shareLimitPerWindow) {
+      return {
+        ...this.abort(aggregate, {
+          code: 'RATE_LIMITED',
+          message: `Only ${this.config.shareLimitPerWindow} agreement shares per ${Math.round(
+            this.config.shareWindowSeconds / 60,
+          )} minutes.`,
+        }),
+      };
+    }
+
+    const scope: ShareScope = input.scope ?? 'VIEW_TERMS';
+    const language = input.language ?? 'en';
+    const grant = issueShareGrant({
+      terms: draft.terms,
+      termsVersion: draft.terms.version,
+      channel: input.channel,
+      scope,
+      issuedByPartyId: actor.id,
+      secret: this.config.shareSecret,
+      issuedAt: this.isoNow(),
+      ttlSeconds: input.ttlSeconds ?? DEFAULT_GRANT_TTL_SECONDS,
+    });
+    const uri = shortLinkFor(grant);
+    const recipientIsBuyer = actor.id === draft.terms.buyerPartyId;
+    const counterparty = recipientIsBuyer ? draft.seller : draft.buyer;
+    const rendered = renderShareMessage(
+      input.channel,
+      {
+        humanReference: grant.humanReference,
+        amountLabel: `${draft.currency} ${draft.terms.requiredAmount.toLocaleString('en-US')}`,
+        counterpartyFirstName: firstGivenName(counterparty.displayName),
+        uri,
+        expiresLabel: shortUtcDate(grant.expiresAt),
+      },
+      language,
+    );
+
+    // The compliance gate runs server-side, not just in tests: a template that has drifted into
+    // asserting funding, leaking an id or using the prohibited commercial term cannot be sent.
+    const violations = inspectSharePayload({
+      text: rendered.text,
+      uri,
+      language,
+      channel: input.channel,
+    });
+    if (violations.length > 0) {
+      return {
+        ...this.abort(aggregate, {
+          code: 'PAYLOAD_UNSAFE',
+          message: `Share blocked: ${violations.map(v => v.rule).join(', ')}`,
+          detail: { violations },
+        }),
+      };
+    }
+
+    const launch = buildLaunchUri(input.channel, rendered.text);
+    draft.shareGrants = [...draft.shareGrants, grant];
+    recent.push(this.timeSeconds);
+    this.shareTimes.set(draft.escrowId, recent);
+
+    const event: OutboxEvent = {
+      eventId: `OBE-${this.nextId('obe')}`,
+      type: 'protected-payment.agreement-shared.v1',
+      // Deliberately recipient-free: the address stays on the sender's device.
+      payload: {
+        grantId: grant.grantId,
+        token: grant.token,
+        channel: grant.channel,
+        scope: grant.scope,
+        termsVersion: grant.termsVersion,
+        templateId: rendered.templateId,
+        language,
+        expiresAt: grant.expiresAt,
+      },
+      createdAt: this.isoNow(),
+      published: false,
+    };
+    draft.outbox = [...draft.outbox, event];
+
+    this.recordAudit(draft, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'agreement_shared',
+      beforeState: aggregate.state,
+      afterState: aggregate.state,
+      reason: `${input.channel} · ${scope} · ${rendered.templateId} · valid to ${grant.expiresAt}`,
+      correlationId: input.envelope.correlationId,
+      idempotencyKey: input.envelope.idempotencyKey,
+      channel: input.channel,
+      deviceOrSessionEvidence: input.deviceOrSessionEvidence,
+    });
+
+    // Guard the claim in the docstring: sharing must touch neither ledger nor version.
+    if (
+      draft.journals.length !== aggregate.journals.length ||
+      draft.version !== aggregate.version ||
+      draft.state !== aggregate.state
+    ) {
+      throw new EngineBug('agreement_shared mutated financial state.');
+    }
+
+    this.aggregates.set(draft.escrowId, draft);
+    return {
+      ok: true,
+      protectedPayment: draft,
+      journals: [],
+      events: [event],
+      grant,
+      message: rendered.text,
+      templateId: rendered.templateId,
+      uri,
+      canonicalUri: canonicalRecordUri(grant),
+      launchUri: launch.uri,
+      launchFallbackUri: launch.fallbackUri,
+      violations,
+    };
+  }
+
+  /** Revokes a grant without deleting it — the audit trail keeps the whole life cycle. */
+  revokeShareGrant(input: {
+    envelope: CommandEnvelope;
+    grantId: string;
+    deviceOrSessionEvidence: string;
+  }): CommandOutcome {
+    const aggregate = this.require(input.envelope.protectedPaymentId);
+    const draft = this.clone(aggregate);
+    const actor = input.envelope.actor;
+    const isParty =
+      actor.id === draft.terms.buyerPartyId || actor.id === draft.terms.sellerPartyId;
+    if (!isParty && actor.role !== 'FINANCE_OPS') {
+      return this.abort(aggregate, {
+        code: 'UNAUTHORIZED_ACTOR',
+        message: 'Only a party to this agreement or finance operations may revoke a share.',
+      });
+    }
+    const grant = draft.shareGrants.find(item => item.grantId === input.grantId);
+    if (grant === undefined) {
+      return this.abort(aggregate, {
+        code: 'AGGREGATE_NOT_FOUND',
+        message: 'No such share grant on this agreement.',
+      });
+    }
+    if (grant.revokedAt !== undefined) {
+      return this.abort(aggregate, {
+        code: 'STATE_CONFLICT',
+        message: 'This share link is already revoked.',
+      });
+    }
+    grant.revokedAt = this.isoNow();
+    const event: OutboxEvent = {
+      eventId: `OBE-${this.nextId('obe')}`,
+      type: 'protected-payment.agreement-share-revoked.v1',
+      payload: { grantId: grant.grantId, token: grant.token, channel: grant.channel },
+      createdAt: this.isoNow(),
+      published: false,
+    };
+    draft.outbox = [...draft.outbox, event];
+    this.recordAudit(draft, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'agreement_share_revoked',
+      beforeState: aggregate.state,
+      afterState: aggregate.state,
+      reason: `Revoked ${grant.channel} grant ${grant.token}`,
+      correlationId: input.envelope.correlationId,
+      idempotencyKey: input.envelope.idempotencyKey,
+      channel: grant.channel,
+      deviceOrSessionEvidence: input.deviceOrSessionEvidence,
+    });
+    this.aggregates.set(draft.escrowId, draft);
+    return { ok: true, protectedPayment: draft, journals: [], events: [event] };
+  }
+
+  /**
+   * The read side of a shared link — what a recipient gets when they open the QR or tap the SMS
+   * URL. Returns the smallest projection that lets them recognise the agreement: no party ids, no
+   * destination binding, no journals, no balances. Expired and revoked tokens reveal nothing, and
+   * an unknown token is indistinguishable from an expired one so the endpoint does not enumerate
+   * live references.
+   */
+  openSharedAgreement(
+    token: string,
+    nowIso?: string,
+  ): {
+    status: 'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'UNKNOWN_TOKEN';
+    view?: {
+      humanReference: string;
+      currency: CurrencyCode;
+      requiredAmount: number;
+      state: AggregateState;
+      termsVersion: number;
+      grantedTermsVersion: number;
+      termsSuperseded: boolean;
+      scope: ShareScope;
+      channel: ShareChannel;
+      expiresAt: string;
+      snapshotFingerprint: string;
+      canAccept: boolean;
+      canDispute: boolean;
+    };
+    message: string;
+  } {
+    const now = nowIso ?? this.isoNow();
+    for (const aggregate of this.aggregates.values()) {
+      const grant = aggregate.shareGrants.find(item => item.token === token);
+      if (grant === undefined) {
+        continue;
+      }
+      if (grant.revokedAt !== undefined) {
+        return { status: 'REVOKED', message: 'This link was withdrawn by the person who sent it.' };
+      }
+      if (!isGrantUsable(grant, now)) {
+        return { status: 'EXPIRED', message: 'This link has expired. Ask for a new one.' };
+      }
+      return {
+        status: 'ACTIVE',
+        message: 'Link is valid.',
+        view: {
+          humanReference: aggregate.humanReference,
+          currency: aggregate.currency,
+          // Required amount is contractual and safe to disclose; funded/allocated balances are not.
+          requiredAmount: aggregate.terms.requiredAmount,
+          state: aggregate.state,
+          termsVersion: aggregate.terms.version,
+          grantedTermsVersion: grant.termsVersion,
+          termsSuperseded: aggregate.terms.version !== grant.termsVersion,
+          scope: grant.scope,
+          channel: grant.channel,
+          expiresAt: grant.expiresAt,
+          snapshotFingerprint: aggregate.terms.orderSnapshotHash.slice(0, 12).toUpperCase(),
+          canAccept:
+            grant.scope === 'VIEW_AND_ACCEPT' &&
+            aggregate.state === 'DRAFT' &&
+            !aggregate.terms.termsAcceptance.some(
+              acceptance => acceptance.party === (grant.issuedByPartyId === aggregate.terms.buyerPartyId ? 'SELLER' : 'BUYER'),
+            ),
+          canDispute:
+            grant.scope === 'VIEW_AND_DISPUTE' &&
+            ['FUNDED_PROTECTED', 'FULFILMENT_IN_PROGRESS', 'AWAITING_ACCEPTANCE'].includes(
+              aggregate.state,
+            ),
+        },
+      };
+    }
+    return { status: 'UNKNOWN_TOKEN', message: 'No agreement matches this link.' };
+  }
+
+  // -------------------------------------------------------------------------
   // §6.3.9 durable timeout scheduler
   // -------------------------------------------------------------------------
 
@@ -2239,6 +2569,33 @@ export class ProtectedPaymentEngine {
  * §6.3.3: which aggregate states still hold live value. Terminal handling for SETTLED
  * is governed by TERMINAL_STATES; CANCELLED/EXPIRED can still receive T06 late funding.
  */
+
+/**
+ * Result of `shareAgreement`. The grant and the rendered template travel together so no caller can
+ * re-render the copy and drift away from the version that passed the compliance gate.
+ */
+export type ShareOutcome = CommandOutcome & {
+  grant?: ShareGrant;
+  message?: string;
+  templateId?: string;
+  /** Short link actually encoded in the QR / SMS / WhatsApp payload. */
+  uri?: string;
+  /** Where the short link resolves. */
+  canonicalUri?: string;
+  /** Platform deep link handed to Linking.openURL. */
+  launchUri?: string;
+  launchFallbackUri?: string;
+  violations?: Array<{ rule: string; detail: string }>;
+};
+
+const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** Locale-free expiry label, so one template renders identically on every device. */
+function shortUtcDate(iso: string): string {
+  const date = new Date(iso);
+  return `${String(date.getUTCDate()).padStart(2, '0')} ${MONTH_LABELS[date.getUTCMonth()]}`;
+}
+
 export function isFundedOpenState(state: AggregateState): boolean {
   return (
     state === 'FUNDED_PROTECTED' ||

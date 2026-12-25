@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "//": "The React Native base config pins types:[jest] so Node globals never leak into app code. This companion config widens that only for the test suite, which legitimately decodes PNG/deflate bytes with Node.",
+  "compilerOptions": {
+    "types": [
+      "jest",
+      "node"
+    ]
+  },
+  "include": [
+    "__tests__/**/*.ts",
+    "__tests__/**/*.tsx",
+    "src/**/*.ts",
+    "App.tsx",
+    "index.ts"
+  ]
+}
