@@ -2,7 +2,45 @@ This is a new [**React Native**](https://reactnative.dev) project, bootstrapped 
 
 ## AirLipa app prototype
 
-The app includes onboarding and identity review, a wallet dashboard, bank transfers, withdrawals, bill and government payments, escrow, transaction history, security, notifications, and profile settings. Interactions use local demo state; authentication and payment-provider services are not connected.
+The app includes onboarding and identity review, a wallet dashboard, bank transfers, withdrawals, bill and government payments, protected payments (conditional settlement) with agreement sharing over QR code, WhatsApp and SMS, transaction history, security, notifications, and profile settings. Interactions use local demo state; authentication and payment-provider services are not connected.
+
+> Terminology: the customer-facing product is a **Protected Payment**. Per the architecture
+> document (FR-M06-09) the commercial term "escrow" is not used in UI copy until regulatory
+> approval; it survives only as an internal identifier (`escrowId`, screen names) and `__tests__`
+> includes a test that scans rendered text for it.
+
+## Install dependencies
+
+Run this after cloning, and again after pulling a branch that changed `package.json`:
+
+```sh
+npm install
+```
+
+If Metro then shows **"Unable to resolve module …"** or *"Module does not exist in the Haste
+module map"*, the dev server was started before the install finished. Restart it with a cleared
+cache:
+
+```sh
+npm start -- --reset-cache
+```
+
+JavaScript dependencies added for protected payments:
+
+| Package | Why | Native module? |
+| --- | --- | --- |
+| `qrcode-generator` | Encodes the agreement share link as a QR matrix | No — zero-dependency pure JS (MIT) |
+
+QR codes are rendered from a `data:image/png;base64,` URI built by `src/protectedPayment/qr.ts`,
+so no `react-native-svg`, no CocoaPods and no Swift Package Manager change is needed.
+
+## Verify your work
+
+```sh
+npm test          # jest: engine, sharing and UI flows
+npm run lint      # eslint
+npm run typecheck # tsc for app code and for the test project
+```
 
 # Getting Started
 
