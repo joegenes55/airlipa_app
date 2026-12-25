@@ -4,6 +4,7 @@ import {
   Dimensions as WindowDimensions,
   Image,
   Linking,
+  Platform,
   Pressable,
   Share,
   ScrollView,
@@ -1027,7 +1028,6 @@ function AppContent() {
                 name={showBalance ? 'eyeOff' : 'eye'}
                 size={17}
                 tone={colors.surface}
-                fill="rgba(255,255,255,0.16)"
               />
             </Pressable>
           </View>
@@ -1064,7 +1064,7 @@ function AppContent() {
               accessibilityLabel={label}
               onPress={() => setScreen(target as Screen)}
               style={({ pressed }) => [styles.quickTile, pressed && styles.pressed]}>
-              <Icon name={icon} size={22} tone={tint} fill={colors.surface} />
+              <Icon name={icon} size={22} tone={tint} />
               <Text style={styles.quickLabel}>{label}</Text>
             </Pressable>
           ))}
@@ -1078,7 +1078,7 @@ function AppContent() {
           <View style={styles.heroMotif}>
             <View style={styles.heroRing} />
             <View style={styles.heroRingInner}>
-              <Icon name="shield" size={22} tone={colors.surface} fill={colors.clay} />
+              <Icon name="shield" size={22} tone={colors.surface} />
             </View>
           </View>
           <View style={styles.heroCopy}>
@@ -2531,6 +2531,12 @@ function AppContent() {
         <Text style={styles.bodyText}>
           Your personal information is used to operate your account and help keep payments safe. You can contact support to ask questions about your information.
         </Text>
+        <SectionHeading title="Attribution" />
+        <Text style={styles.bodyText}>
+          Interface icons are from Font Awesome Free 7.3.1. The font files are used under the SIL
+          Open Font License 1.1 and the icon designs under CC BY 4.0, as set out at
+          fontawesome.com/license/free.
+        </Text>
         <SecondaryButton title="Contact support" onPress={() => setScreen('help')} />
       </>,
       { onBack: goBack },
@@ -3042,146 +3048,67 @@ function StepLabel({
   );
 }
 
-const ICON_STROKE = 1.8;
-
-type IconShape = {
-  kind: 'bar' | 'box' | 'dot' | 'knob';
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  rot?: number;
-  r?: [number, number, number, number];
+/**
+ * Interface icons: Font Awesome Free 7.3.1 (solid).
+ *
+ * The codepoints below are the published values from the Font Awesome 7.3.1 stylesheet
+ * (`.fa-house{--fa:"\f015"}`), rendered through `assets/fonts/airlipa-fa7.ttf` — that file is a
+ * 5 KB subset of `fa-solid-900.ttf` holding exactly the glyphs listed below, so the app does not
+ * carry a 327 KB font for two dozen marks. Font Awesome's web package ships only `.woff2`, which
+ * neither Android nor iOS can load, hence the vendored `.ttf`.
+ *
+ * Font Awesome 7 also added icons from E000 upward, so the range is not all F000 — `sparkle`
+ * (U+E2CA) is one of them.
+ *
+ * No new package is involved: `react-native-vector-icons` would add a dependency plus its own copy
+ * of every font, and `@fortawesome/react-native-fontawesome` needs `react-native-svg`, a native
+ * module. Vendoring one 5 KB face and naming it from JS keeps the app module-free. The native side
+ * only has to *ship* the file — `UIAppFonts` in ios/AirLipa/Info.plist, a copy phase in the Xcode
+ * project, and the Android asset — so a rebuild is required, not new code.
+ *
+ * Adding an icon means adding its codepoint here AND rerunning scripts/make-icon-font.py, which
+ * reads this table and rebuilds the subset. Skip the second step and the character renders as an
+ * empty box; `tests` catch that by reading the font's cmap.
+ */
+export const ICON_GLYPHS: Record<string, string> = {
+  home: '\uF015', // U+F015
+  card: '\uF09D', // U+F09D
+  chat: '\uF4AD', // U+F4AD
+  user: '\uF007', // U+F007
+  bell: '\uF0F3', // U+F0F3
+  eye: '\uF06E', // U+F06E
+  eyeOff: '\uF070', // U+F070
+  deposit: '\uF0AB', // U+F0AB
+  withdraw: '\uF0AA', // U+F0AA
+  send: '\uF1D8', // U+F1D8
+  receipt: '\uF571', // U+F571
+  shield: '\uF3ED', // U+F3ED
+  grid: '\uF009', // U+F009
+  clock: '\uF017', // U+F017
+  lock: '\uF023', // U+F023
+  sliders: '\uF1DE', // U+F1DE
+  check: '\uF00C', // U+F00C
+  chevron: '\uF054', // U+F054
+  close: '\uF00D', // U+F00D
+  wallet: '\uF555', // U+F555
+  sparkle: '\uE2CA', // U+E2CA  fa-wand-magic-sparkles
+  help: '\uF059', // U+F059  fa-circle-question
+  terms: '\uF56C', // U+F56C  fa-file-contract
 };
 
 /**
- * Line icons drawn from Views on a 24x24 grid.
- *
- * A glyph font (@expo/vector-icons, react-native-vector-icons) needs a native font linked
- * into both apps, and react-native-svg is a native module; this pilot has stayed
- * native-free, so every mark is composed from the same primitives as the spending chart:
- * a bar is a capsule of thickness `h`, length `w`, rotated about its centre, and a box is a
- * rounded outline. One stroke weight and one grid across the set is what makes it read as
- * a family rather than as decoration.
+ * CoreText resolves a font by its name table; Android resolves it by the asset file name. The
+ * subset's name table was rewritten to `AirlipaFA7` so it cannot collide with a Font Awesome
+ * installed elsewhere on the device, and the Android asset is `airlipa-fa7.ttf`.
  */
-const ICON_SHAPES: Record<string, IconShape[]> = {
-  home: [
-    { kind: 'box', x: 12, y: 15.6, w: 13, h: 10.8, r: [1.6, 1.6, 1.6, 1.6] },
-    { kind: 'bar', x: 8, y: 7.9, w: 10.3, h: 1.8, rot: -39.5 },
-    { kind: 'bar', x: 16, y: 7.9, w: 10.3, h: 1.8, rot: 39.5 },
-  ],
-  card: [
-    { kind: 'box', x: 12, y: 12, w: 19, h: 14, r: [3.2, 3.2, 3.2, 3.2] },
-    { kind: 'bar', x: 12, y: 8.4, w: 16.4, h: 2.4 },
-    { kind: 'bar', x: 8.6, y: 15.6, w: 6, h: 1.8 },
-  ],
-  chat: [
-    { kind: 'box', x: 12, y: 10.2, w: 18, h: 13, r: [3.4, 3.4, 3.4, 3.4] },
-    { kind: 'bar', x: 7.2, y: 17.4, w: 5.2, h: 1.8, rot: 45 },
-    { kind: 'dot', x: 7.6, y: 10.2, w: 2.2, h: 2.2 },
-    { kind: 'dot', x: 12, y: 10.2, w: 2.2, h: 2.2 },
-    { kind: 'dot', x: 16.4, y: 10.2, w: 2.2, h: 2.2 },
-  ],
-  user: [
-    { kind: 'box', x: 12, y: 7.6, w: 8.4, h: 8.4, r: [4.2, 4.2, 4.2, 4.2] },
-    { kind: 'box', x: 12, y: 18.8, w: 16.4, h: 9.6, r: [4.8, 4.8, 1.6, 1.6] },
-  ],
-  shield: [
-    { kind: 'bar', x: 12, y: 4.6, w: 11, h: 1.8 },
-    { kind: 'bar', x: 6.3, y: 8.6, w: 8, h: 1.8, rot: 90 },
-    { kind: 'bar', x: 17.7, y: 8.6, w: 8, h: 1.8, rot: 90 },
-    { kind: 'bar', x: 9.2, y: 16.7, w: 9.4, h: 1.8, rot: 54 },
-    { kind: 'bar', x: 14.8, y: 16.7, w: 9.4, h: 1.8, rot: -54 },
-    { kind: 'bar', x: 9.9, y: 11.4, w: 3.4, h: 1.8, rot: 45 },
-    { kind: 'bar', x: 12.6, y: 10.1, w: 5.4, h: 1.8, rot: -45 },
-  ],
-  bell: [
-    { kind: 'box', x: 12, y: 10.4, w: 13, h: 12.4, r: [6.2, 6.2, 1.8, 1.8] },
-    { kind: 'bar', x: 12, y: 16.9, w: 17, h: 1.8 },
-    { kind: 'bar', x: 12, y: 20, w: 4.4, h: 1.8 },
-    { kind: 'dot', x: 12, y: 4.6, w: 2.2, h: 2.2 },
-  ],
-  deposit: [
-    { kind: 'bar', x: 12, y: 6.6, w: 6.6, h: 1.8, rot: 90 },
-    { kind: 'bar', x: 9.6, y: 11.9, w: 5.4, h: 1.8, rot: 45 },
-    { kind: 'bar', x: 14.4, y: 11.9, w: 5.4, h: 1.8, rot: -45 },
-    { kind: 'bar', x: 6.4, y: 17.4, w: 6.4, h: 1.8, rot: 90 },
-    { kind: 'bar', x: 17.6, y: 17.4, w: 6.4, h: 1.8, rot: 90 },
-    { kind: 'bar', x: 12, y: 21.2, w: 11.2, h: 1.8 },
-  ],
-  withdraw: [
-    { kind: 'bar', x: 12, y: 9.6, w: 6.6, h: 1.8, rot: 90 },
-    { kind: 'bar', x: 9.6, y: 8.2, w: 5.4, h: 1.8, rot: -45 },
-    { kind: 'bar', x: 14.4, y: 8.2, w: 5.4, h: 1.8, rot: 45 },
-    { kind: 'bar', x: 6.4, y: 17.4, w: 6.4, h: 1.8, rot: 90 },
-    { kind: 'bar', x: 17.6, y: 17.4, w: 6.4, h: 1.8, rot: 90 },
-    { kind: 'bar', x: 12, y: 21.2, w: 11.2, h: 1.8 },
-  ],
-  send: [
-    { kind: 'bar', x: 11.5, y: 12.5, w: 18.4, h: 1.8, rot: -45 },
-    { kind: 'bar', x: 14.6, y: 6, w: 6.8, h: 1.8 },
-    { kind: 'bar', x: 18, y: 9.4, w: 6.8, h: 1.8, rot: 90 },
-  ],
-  grid: [
-    { kind: 'box', x: 7.2, y: 7.2, w: 9, h: 9, r: [2, 2, 2, 2] },
-    { kind: 'box', x: 16.8, y: 7.2, w: 9, h: 9, r: [2, 2, 2, 2] },
-    { kind: 'box', x: 7.2, y: 16.8, w: 9, h: 9, r: [2, 2, 2, 2] },
-    { kind: 'box', x: 16.8, y: 16.8, w: 9, h: 9, r: [2, 2, 2, 2] },
-  ],
-  eye: [
-    { kind: 'box', x: 12, y: 12, w: 19, h: 12, r: [6, 6, 6, 6] },
-    { kind: 'dot', x: 12, y: 12, w: 5.8, h: 5.8 },
-  ],
-  eyeOff: [
-    { kind: 'box', x: 12, y: 12, w: 19, h: 12, r: [6, 6, 6, 6] },
-    { kind: 'dot', x: 12, y: 12, w: 5.8, h: 5.8 },
-    { kind: 'bar', x: 12, y: 12, w: 21.5, h: 2.2, rot: -33 },
-  ],
-  receipt: [
-    { kind: 'box', x: 12, y: 11.6, w: 15, h: 16.8, r: [2.2, 2.2, 2.2, 2.2] },
-    { kind: 'bar', x: 12, y: 7.6, w: 9, h: 1.8 },
-    { kind: 'bar', x: 12, y: 11.4, w: 9, h: 1.8 },
-    { kind: 'bar', x: 9.6, y: 15.2, w: 4.2, h: 1.8 },
-  ],
-  clock: [
-    { kind: 'box', x: 12, y: 12, w: 18, h: 18, r: [9, 9, 9, 9] },
-    { kind: 'bar', x: 12, y: 9.7, w: 4.6, h: 1.8, rot: 90 },
-    { kind: 'bar', x: 13.9, y: 12, w: 3.6, h: 1.8 },
-  ],
-  lock: [
-    { kind: 'box', x: 12, y: 8.6, w: 10, h: 10, r: [5, 5, 0, 0] },
-    { kind: 'box', x: 12, y: 16.2, w: 16, h: 10.6, r: [2.6, 2.6, 2.6, 2.6] },
-    { kind: 'dot', x: 12, y: 15.6, w: 2.8, h: 2.8 },
-  ],
-  sliders: [
-    { kind: 'bar', x: 12, y: 7, w: 18, h: 1.8 },
-    { kind: 'bar', x: 12, y: 12, w: 18, h: 1.8 },
-    { kind: 'bar', x: 12, y: 17, w: 18, h: 1.8 },
-    { kind: 'knob', x: 8.2, y: 7, w: 4.6, h: 4.6 },
-    { kind: 'knob', x: 15.8, y: 12, w: 4.6, h: 4.6 },
-    { kind: 'knob', x: 10.4, y: 17, w: 4.6, h: 4.6 },
-  ],
-  check: [
-    { kind: 'bar', x: 9.25, y: 13.2, w: 5, h: 1.8, rot: 45 },
-    { kind: 'bar', x: 13.3, y: 11.6, w: 7.6, h: 1.8, rot: -45 },
-  ],
-  chevron: [
-    { kind: 'bar', x: 12, y: 9, w: 7.2, h: 1.8, rot: 56 },
-    { kind: 'bar', x: 12, y: 15, w: 7.2, h: 1.8, rot: -56 },
-  ],
-  close: [
-    { kind: 'bar', x: 12, y: 12, w: 14, h: 1.8, rot: 45 },
-    { kind: 'bar', x: 12, y: 12, w: 14, h: 1.8, rot: -45 },
-  ],
-  wallet: [
-    { kind: 'box', x: 12, y: 12.5, w: 19, h: 14, r: [3.2, 3.2, 3.2, 3.2] },
-    { kind: 'bar', x: 12, y: 7.2, w: 16.6, h: 2.2 },
-    { kind: 'dot', x: 17, y: 14.6, w: 3.2, h: 3.2 },
-  ],
-};
+const ICON_FONT = Platform.select({
+  ios: 'AirlipaFA7',
+  android: 'airlipa-fa7',
+  default: 'airlipa-fa7',
+});
 
-/** Which of the old unicode placeholders map onto a drawn icon. Letters stay letters:
- * they are monograms (Asha, TANESCO), not icons, and drawing them as icons would be a lie. */
+/** Which of the old placeholder characters map onto an icon. Letters stay letters: they are
+ * monograms (Asha, TANESCO), not icons, and drawing them as icons would misrepresent them. */
 const GLYPH_ICONS: Record<string, string> = {
   '♧': 'bell',
   '▤': 'card',
@@ -3200,92 +3127,46 @@ const GLYPH_ICONS: Record<string, string> = {
   '☺': 'user',
   '✕': 'close',
   '✓': 'check',
+  '✦': 'sparkle',
+  '?': 'help',
+  i: 'terms',
 };
 
 function Icon({
   name,
   size = 22,
   tone = colors.ink,
-  fill = 'transparent',
   style,
 }: {
   name: string;
   size?: number;
   tone?: string;
-  fill?: string;
   style?: object;
 }) {
-  const shapes = ICON_SHAPES[name] ?? [];
-  const u = size / 24;
-  const stroke = ICON_STROKE * u;
+  const glyph = ICON_GLYPHS[name];
+  if (!glyph) {
+    // Never draw a box: a missing glyph is a bug in the table, and a visible gap reads as such.
+    return null;
+  }
   return (
-    <View testID="icon" style={[styles.iconShell, { width: size, height: size }, style]}>
-      {shapes.map((shape, index) => {
-        const left = (shape.x - shape.w / 2) * u;
-        const top = (shape.y - shape.h / 2) * u;
-        if (shape.kind === 'bar') {
-          return (
-            <View
-              key={index}
-              style={[
-                styles.iconShape,
-                {
-                  left,
-                  top,
-                  width: shape.w * u,
-                  height: shape.h * u,
-                  borderRadius: (shape.h / 2) * u,
-                  backgroundColor: tone,
-                  transform: shape.rot ? [{ rotate: `${shape.rot}deg` }] : undefined,
-                },
-              ]}
-            />
-          );
-        }
-        if (shape.kind === 'dot') {
-          return (
-            <View
-              key={index}
-              style={[
-                styles.iconShape,
-                {
-                  left,
-                  top,
-                  width: shape.w * u,
-                  height: shape.h * u,
-                  borderRadius: (shape.w / 2) * u,
-                  backgroundColor: tone,
-                },
-              ]}
-            />
-          );
-        }
-        const radii = shape.r ?? [2, 2, 2, 2];
-        // A knob sits on its rail, so it carries the parent's colour; a box stays hollow.
-        const shellFill = shape.kind === 'knob' ? fill : 'transparent';
-        return (
-          <View
-            key={index}
-            style={[
-              styles.iconShape,
-              {
-                left: left + stroke / 2,
-                top: top + stroke / 2,
-                width: shape.w * u - stroke,
-                height: shape.h * u - stroke,
-                borderWidth: stroke,
-                borderColor: tone,
-                borderTopLeftRadius: radii[0] * u,
-                borderTopRightRadius: radii[1] * u,
-                borderBottomRightRadius: radii[2] * u,
-                borderBottomLeftRadius: radii[3] * u,
-                backgroundColor: shellFill,
-              },
-            ]}
-          />
-        );
-      })}
-    </View>
+    <Text
+      testID="icon"
+      allowFontScaling={false}
+      style={[
+        styles.icon,
+        // A square box: the mark occupies the footprint the drawn version had, so the rows around
+        // it keep their height instead of following the font's own line box.
+        {
+          color: tone,
+          fontFamily: ICON_FONT,
+          fontSize: size,
+          lineHeight: Math.round(size * 1.2),
+          width: size,
+        },
+        style,
+      ]}>
+      {glyph}
+    </Text>
   );
 }
 
@@ -3305,7 +3186,7 @@ function FeatureRow({
     <>
       <View style={styles.featureGlyphWrap}>
         {icon ? (
-          <Icon name={icon} size={21} tone={colors.blue} fill={colors.blueSoft} />
+          <Icon name={icon} size={21} tone={colors.blue} />
         ) : (
           <Text style={styles.featureGlyph}>{glyph}</Text>
         )}
@@ -3828,7 +3709,7 @@ function TransactionRow({
         pressed && styles.pressed,
       ]}>
       <View style={[styles.txIcon, tone.wrap]}>
-        <Icon name={icon} size={19} tone={tone.color} fill={tone.bg} />
+        <Icon name={icon} size={19} tone={tone.color} />
       </View>
       <View style={styles.txBody}>
         <Text style={styles.txTitle} numberOfLines={1}>
@@ -3914,7 +3795,7 @@ function RoundButton({
       onPress={onPress}
       style={styles.roundButton}>
       {icon ? (
-        <Icon name={icon} size={20} tone={colors.navy} fill={colors.surface} />
+        <Icon name={icon} size={20} tone={colors.navy} />
       ) : (
         <Text style={styles.roundButtonGlyph}>{glyph}</Text>
       )}
@@ -5056,7 +4937,6 @@ function BottomTabs({
             name={icon}
             size={22}
             tone={active === tab ? colors.blue : colors.muted}
-            fill={colors.surface}
             style={styles.tabIcon}
           />
           <Text style={[styles.tabLabel, active === tab && styles.tabActive]}>
@@ -6340,12 +6220,12 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   // --- Icons ---
-  iconShell: {
-    overflow: 'hidden',
+  icon: {
+    includeFontPadding: false,
+    textAlign: 'center',
+    textAlignVertical: 'center',
   },
-  iconShape: {
-    position: 'absolute',
-  },
+
   // --- Spending chart ---
   chartCard: {
     backgroundColor: colors.surface,
