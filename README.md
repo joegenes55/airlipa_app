@@ -55,6 +55,42 @@ The app includes onboarding and identity review, a wallet dashboard, bank transf
 > screen is neither docked nor named in `DOCKLESS_SCREENS`, so a new screen is a decision, not an
 > omission.
 
+> **Escrow is a product now, not a demo console — changed 2026-12-28.** The detail screen used to
+> offer buttons for whoever was holding the ball: "Seller accepts too (demo)", "Seller has started
+> fulfilment", "Record verified delivery evidence", "Assign an independent analyst", "Send payout
+> instructions", "Certify against the custody statement", "Settle and close the agreement", and a
+> "Simulate a provider timeout (UNKNOWN)" control. All of that is gone. What is left on a buyer's
+> screen is the buyer's own work — accept the terms, pay, confirm delivery and release, raise or
+> withdraw a dispute, share the agreement — and `PpWaitingNotice` says who is acting instead of
+> pretending the customer is operations staff.
+>
+> - **The counterparty acts from the link they were sent.** `ShareScope` gained `VIEW_AND_FULFIL`
+>   ("Can accept + update"), which is what the share sheet now defaults to when the buyer sends an
+>   agreement to the seller. On that link the seller accepts the same terms version, marks the order
+>   dispatched, adds a courier reference so delivery can be recorded, or declines and triggers the
+>   refund. `openSharedAgreement()` exposes `counterpartyParty`, `canAccept` and `canFulfil`, and the
+>   engine still authorises every one of those commands against the bound party — the grant only
+>   decides which buttons are drawn. A read-only or accept-only link cannot dispatch anything.
+> - **The payout completes itself.** When the buyer confirms delivery, `completePayout()` queues the
+>   legs, takes the provider results, matches the custody statement and settles — the same commands
+>   with the same roles the old buttons issued one at a time, because in a deployment that is a
+>   backend job rather than four taps. A failure stops the chain and is shown; the screen never
+>   reports a payout that did not happen.
+> - **The ledger is not a customer screen.** "Open ledger and audit trail", the whole
+>   `'escrow-ledger'` screen and the `PpLedger` component are deleted, and the copy that told
+>   customers the ledger was authoritative now says "our records". `FinancialLedger` itself is
+>   untouched — it is where the engine's invariants live — it simply has no user interface.
+> - **Rejections are written for people.** `runPp()` passes engine messages through `customerCopy()`,
+>   which strips the architecture-document citations (`(§6.3.4 T11)`, `(UC-007)`, …) that belong in
+>   the log and not on a phone. Dispute reasons are chips with customer labels mapped onto the
+>   `reasonCode` values the engine stores, instead of a free-text field that could open a case with
+>   "NOT_AS_DESCRIBED" as its description.
+> - **Kept on purpose:** the "Engine state dimensions", "Payables and legs" and reconciliation blocks
+>   on the detail screen, and the versioned fee/dispute policy lines on the terms screen. They are
+>   internal-facing, but they are deliberately still visible in this build; deleting the
+>   `<SectionHeading title="Engine state dimensions" />` block in `PpDetail` is the one-line change if
+>   that call ever flips.
+
 ## Install dependencies
 
 Run this after cloning, and again after pulling a branch that changed `package.json`:
