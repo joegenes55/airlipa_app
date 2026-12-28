@@ -328,6 +328,7 @@ function AppContent() {
    */
   const [receiptNotice, setReceiptNotice] = useState('');
   const [receiptSaving, setReceiptSaving] = useState(false);
+  const [receiptSharing, setReceiptSharing] = useState(false);
   const [billProvider, setBillProvider] = useState('TANESCO - Electricity (LUKU)');
   const [billReference, setBillReference] = useState('0420 6812');
   const [billAmount, setBillAmount] = useState('20000');
@@ -805,13 +806,59 @@ function AppContent() {
       setReceiptSaving(false);
     }
   };
+
+  /**
+   * Share the receipt as the PDF document, with the text form only as a fallback — the same artefact
+   * Download writes, because a receipt someone forwards is evidence they want to keep. The file goes
+   * to the cache directory: it is a transient payload for the sheet, not something to file.
+   *
+   * The two failure modes stay apart: a failed *write* means there is no document to attach, so the
+   * text receipt goes instead; a rejected *chooser* is the user backing out (or a device with nothing
+   * that takes a PDF), and answering that with a second, unasked-for share would be wrong.
+   */
+  const shareReceipt = async (transaction: Transaction, title: string) => {
+    if (receiptSharing) {
+      return;
+    }
+    setReceiptSharing(true);
+    const fileName = receiptPdfFileName(transaction.id);
+    const directory =
+      BlobUtil.fs.dirs.CacheDir === '' ? BlobUtil.fs.dirs.DocumentDir : BlobUtil.fs.dirs.CacheDir;
+    const path = `${directory.replace(/\/$/, '')}/${fileName}`;
+    try {
+      await BlobUtil.fs.writeFile(
+        path,
+        buildReceiptPdfBytes(receiptPdfData(transaction, title)),
+        'ascii',
+      );
+    } catch {
+      setReceiptNotice('The PDF could not be prepared, so the receipt was shared as text.');
+      await Share.share({
+        title: 'AirLipa payment receipt',
+        message: receiptShareText(transaction, title),
+      }).catch(() => {
+        // Nothing can take the sheet on this platform; the notice already explains the state.
+      });
+      setReceiptSharing(false);
+      return;
+    }
+    await BlobUtil.open.chooser(path, { mime: 'application/pdf', title: 'Share receipt' }).catch(
+      () => {
+        setReceiptNotice(`${fileName} is ready whenever you want to share it.`);
+      },
+    );
+    setReceiptSharing(false);
+  };
+
   const receiptActions = {
     // Async rather than a floating call: the handler already swallows its own failures, and this keeps
     // the promise chained instead of using the void operator the linter objects to.
     download: async (transaction: Transaction, title: string) =>
       downloadReceiptPdf(transaction, title),
+    share: async (transaction: Transaction, title: string) => shareReceipt(transaction, title),
     notice: receiptNotice,
     saving: receiptSaving,
+    sharing: receiptSharing,
     notify: (message: string) => setReceiptNotice(message),
   };
 
@@ -5062,10 +5109,10 @@ function AgreementShare({
             {channel !== 'QR' && (
               <PpAction
                 label={channel === 'WHATSAPP' ? 'Open WhatsApp' : 'Open SMS'}
-                onPress={openChannel}
+                {...workingOn('open-channel', openChannel)}
               />
             )}
-            <PpAction label="More apps" tone="ghost" onPress={systemShare} />
+            <PpAction label="More apps" tone="ghost" {...workingOn('system-share', systemShare)} />
             <PpAction
               label="Preview what they see"
               tone="ghost"
@@ -5872,45 +5919,14 @@ function transactionReceiptPage(
   onActivity: () => void,
   actions: {
     download: (transaction: Transaction, title: string) => void;
+    share: (transaction: Transaction, title: string) => void;
     notice: string;
     saving: boolean;
+    sharing: boolean;
     /** The receipt page is not a component, so it cannot call the setter directly. */
     notify: (message: string) => void;
   },
 ) {
-  /**
-   * Share the receipt as the PDF document, with the text form only as a fallback.
-   *
-   * A receipt the user forwards is evidence they want to keep, so the artefact that goes out is the
-   * same one Download produces. The file is written to the cache directory rather than documents: it
-   * is a transient payload for the sheet, not something to file.
-   *
-   * The two failure modes are kept apart deliberately. A failed *write* means there is no document to
-   * attach, so the text receipt is offered instead. A rejected *chooser* is the user backing out of
-   * the sheet (or a device with nothing that takes a PDF), and the file is on disk either way - the
-   * wrong response there is a second, unasked-for share.
-   */
-  const share = async () => {
-    const fileName = receiptPdfFileName(transaction.id);
-    const directory =
-      BlobUtil.fs.dirs.CacheDir === '' ? BlobUtil.fs.dirs.DocumentDir : BlobUtil.fs.dirs.CacheDir;
-    const path = `${directory.replace(/\/$/, '')}/${fileName}`;
-    try {
-      await BlobUtil.fs.writeFile(path, buildReceiptPdfBytes(receiptPdfData(transaction, title)), 'ascii');
-    } catch {
-      actions.notify('The PDF could not be prepared, so the receipt was shared as text.');
-      Share.share({
-        title: 'AirLipa payment receipt',
-        message: receiptShareText(transaction, title),
-      }).catch(() => {
-        // Nothing can take the sheet on this platform; the notice already explains the state.
-      });
-      return;
-    }
-    await BlobUtil.open.chooser(path, { mime: 'application/pdf', title: 'Share receipt' }).catch(() => {
-      actions.notify(`${fileName} is ready whenever you want to share it.`);
-    });
-  };
   const statusTone =
     transaction.status === 'Completed'
       ? styles.receiptStatusDone
@@ -5958,11 +5974,23 @@ function transactionReceiptPage(
         <Pressable
           accessibilityLabel="Share receipt"
           accessibilityRole="button"
-          onPress={share}
-          style={({ pressed }) => [styles.receiptAction, pressed && styles.pressed]}
+          accessibilityState={{ busy: actions.sharing, disabled: actions.sharing }}
+          disabled={actions.sharing}
+          onPress={() => actions.share(transaction, title)}
+          style={({ pressed }) => [
+            styles.receiptAction,
+            actions.sharing && styles.receiptActionBusy,
+            pressed && !actions.sharing && styles.pressed,
+          ]}
           testID="receipt-share">
-          <Icon name="share" size={17} tone={colors.navy} />
-          <Text style={styles.receiptActionText}>Share</Text>
+          {actions.sharing ? (
+            <ActivityIndicator size="small" color={colors.navy} />
+          ) : (
+            <Icon name="share" size={17} tone={colors.navy} />
+          )}
+          <Text style={styles.receiptActionText}>
+            {actions.sharing ? 'Preparing…' : 'Share'}
+          </Text>
         </Pressable>
         <Pressable
           accessibilityLabel="Download receipt as PDF"

@@ -161,13 +161,19 @@ logging in again.
 >   in` and `Create account` (all of which already went through `apiBusy` and are real API calls), plus
 >   the escrow actions — create the contract, pay, release, open or withdraw a dispute, create or
 >   revoke a share link, and the seller's accept / dispatch / deliver / decline on the shared link.
+> - **Also covered, where the work is on the device rather than the server:** sharing a receipt
+>   (`Share` becomes `Preparing…` with a spinner until the PDF is written and the sheet opens — the
+>   handler moved into `AppContent` next to the download one so the two share a single `receiptSharing`
+>   flag), and the share sheet's `Open WhatsApp` / `Open SMS` / `More apps`, which leave the app and can
+>   take a moment to do it.
 > - **One shared visual:** `PrimaryButton`, `SecondaryButton`, `AuthPrimaryButton` and `PpAction` take
 >   a `busy` prop; the label never changes, so the control the user pressed is the control they see
 >   working.
-> - **Tests:** `pressButton()` advances timers after every press so those floors land, and two tests
->   pin the behaviour — one drives a tap, asserts `busy`/spinner on the button and that a second tap
->   creates only one contract; the other holds the API request open and checks the bill button stays
->   working (and the receipt is absent) until the answer arrives.
+> - **Tests:** `pressButton()` advances timers after every press so those floors land, and four tests
+>   pin the behaviour — a tap asserts `busy`/spinner on the button and that a second tap creates only
+>   one contract; a held-open API request keeps the bill button working (with no receipt) until the
+>   answer arrives; a held-open file write keeps the receipt button on `Preparing…`; and a second tap
+>   on `Open WhatsApp` does not open the app twice.
 >
 > Three expectations in `__tests__/App.test.tsx` were already failing on `main` before this change and
 > were corrected while here: the account screen now opens straight onto the profile, the top-up step
