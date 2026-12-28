@@ -2,7 +2,25 @@ This is a new [**React Native**](https://reactnative.dev) project, bootstrapped 
 
 ## AirLipa app prototype
 
-The app includes onboarding and identity review, a wallet dashboard, bank transfers, withdrawals, bill and government payments, protected payments (conditional settlement) with agreement sharing over QR code, WhatsApp and SMS, transaction history, security, notifications, and profile settings. Interactions use local demo state; authentication and payment-provider services are not connected.
+The app includes onboarding and identity review, a wallet dashboard, bank transfers, withdrawals, bill and government payments, protected payments (conditional settlement) with agreement sharing over QR code, WhatsApp and SMS, transaction history, security, notifications, and profile settings. Account registration/login, wallet balance/history, and simulated transfers, top-ups, and bill payments use the Laravel sandbox API in `alipa-api`. Protected payments and other non-listed features remain local prototype flows.
+
+> **Sandbox boundary:** wallet actions are database-backed simulations only. They do not contact mobile-money operators, banks, billers, or SMS providers, and must not be used to represent a real payment. The API rejects requests outside Laravel's `local` and `testing` environments.
+
+### Start the sandbox API
+
+From `alipa-api`, run the migrations and start Laravel:
+
+```powershell
+php artisan migrate
+php artisan serve --host 0.0.0.0 --port 8000
+```
+
+The app uses `http://10.0.2.2:8000/api` from an Android emulator and
+`http://127.0.0.1:8000/api` from an iOS simulator. Edit `src/api.ts` to use your computer's LAN IP
+when testing on a physical phone. Create an account in the app; new sandbox wallets start at TZS 0.
+Sandbox verification accepts any six digits and sends no SMS. See [alipa-api](./alipa-api/README.md)
+for routes and local setup details. The bearer token stays in memory; reopening the app requires
+logging in again.
 
 > **Terminology — updated 2026-12-25, and the boundary matters.**
 >

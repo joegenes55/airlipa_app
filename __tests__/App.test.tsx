@@ -21,6 +21,172 @@ jest.mock('react-native-safe-area-context', () =>
 
 jest.useFakeTimers();
 
+const sandboxTransactions = [
+  {
+    id: 'TX-28491',
+    title: 'TANESCO - LUKU',
+    detail: 'Electricity bill',
+    amount: 20000,
+    fee: 0,
+    kind: 'bill',
+    status: 'Completed',
+    date: 'Today, 9:24 AM',
+    at: '2026-12-28T06:24:00Z',
+  },
+  {
+    id: 'TX-28487',
+    title: 'Asha Mushi',
+    detail: 'Bank transfer',
+    amount: 75000,
+    fee: 500,
+    kind: 'sent',
+    status: 'Completed',
+    date: 'Today, 8:16 AM',
+    at: '2026-12-28T05:16:00Z',
+  },
+  {
+    id: 'TX-28452',
+    title: 'Wallet withdrawal',
+    detail: 'NMB Bank',
+    amount: 80000,
+    fee: 0,
+    kind: 'sent',
+    status: 'Processing',
+    date: 'Yesterday, 4:40 PM',
+    at: '2026-12-27T13:40:00Z',
+  },
+  {
+    id: 'TX-28396',
+    title: 'Payment from Juma',
+    detail: 'Wallet transfer',
+    amount: 125000,
+    fee: 0,
+    kind: 'deposit',
+    status: 'Completed',
+    date: 'Yesterday, 11:02 AM',
+    at: '2026-12-27T08:02:00Z',
+  },
+];
+
+const apiResponse = (payload: unknown, status = 200) =>
+  ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => payload,
+  }) as Response;
+
+let apiFetch: jest.SpyInstance;
+
+beforeEach(() => {
+  let balance = 482500;
+  let transactions = [...sandboxTransactions];
+  let user = {
+    id: 1,
+    name: 'Neema Joseph',
+    email: 'neema@example.com',
+    phone: '+255754000111',
+  };
+
+  apiFetch = jest.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const body =
+      typeof init?.body === 'string'
+        ? (JSON.parse(init.body) as Record<string, string | number>)
+        : {};
+    const dashboard = () => ({
+      user,
+      wallet: { balance, currency: 'TZS' },
+      transactions,
+    });
+
+    if (url.endsWith('/register') || url.endsWith('/login')) {
+      if (url.endsWith('/register')) {
+        balance = 0;
+        transactions = [];
+        user = {
+          ...user,
+          name: String(body.name),
+          email: String(body.email),
+          phone: String(body.phone),
+        };
+      }
+      return apiResponse({ ...dashboard(), token: 'sandbox-test-token' });
+    }
+    if (url.endsWith('/profile')) {
+      user = {
+        ...user,
+        name: String(body.name),
+        email: String(body.email),
+        phone: String(body.phone),
+      };
+      return apiResponse({ user });
+    }
+    if (url.endsWith('/logout')) {
+      return apiResponse({ message: 'Signed out.' });
+    }
+
+    const kind = url.endsWith('/wallet/deposits')
+      ? 'deposit'
+      : url.endsWith('/wallet/transfers')
+        ? 'sent'
+        : url.endsWith('/wallet/bills')
+          ? 'bill'
+          : null;
+    if (kind !== null) {
+      const amount = Number(body.amount);
+      const fee =
+        kind === 'bill'
+          ? 500
+          : kind === 'sent'
+            ? body.channel === 'bank'
+              ? 500
+              : Math.min(1200, Math.max(50, Math.round(amount / 100)))
+            : 0;
+      if (kind !== 'deposit' && balance < amount + fee) {
+        return apiResponse(
+          {
+            message: 'The given data was invalid.',
+            errors: { amount: ['Insufficient sandbox wallet balance.'] },
+          },
+          422,
+        );
+      }
+      balance += kind === 'deposit' ? amount : -(amount + fee);
+      const transaction = {
+        id: `TX-${transactions.length + 30000}`,
+        title:
+          kind === 'deposit'
+            ? 'Wallet top-up'
+            : kind === 'bill'
+              ? String(body.provider)
+              : String(body.recipient),
+        detail:
+          kind === 'deposit'
+            ? `${String(body.provider)} · Sandbox top-up`
+            : kind === 'bill'
+              ? `Sandbox bill payment · ••••${String(body.reference).slice(-4)}`
+              : `${String(body.provider)} · ${
+                  body.channel === 'bank' ? 'Bank transfer' : 'Mobile wallet'
+                }`,
+        amount,
+        fee,
+        kind,
+        status: 'Simulated',
+        date: 'Just now',
+        at: '2026-12-28T12:00:00Z',
+      };
+      transactions = [transaction, ...transactions];
+      return apiResponse({ transaction, wallet: { balance, currency: 'TZS' } }, 201);
+    }
+
+    return apiResponse(dashboard());
+  });
+});
+
+afterEach(() => {
+  apiFetch.mockRestore();
+});
+
 async function renderApp() {
   let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
   await ReactTestRenderer.act(() => {
@@ -114,8 +280,8 @@ async function toTransferReceipt(renderer: ReactTestRenderer.ReactTestRenderer) 
   await pressButton(renderer, 'Review transfer');
   await pressButton(renderer, 'Continue to confirmation');
   await typeOtp(renderer, 'Transfer code digit');
-  await pressButton(renderer, 'Send TZS 75,000');
-  expect(showsText(renderer, 'Transfer successful')).toBe(true);
+  await pressAndSettle(renderer, 'Send TZS 75,000');
+  expect(showsText(renderer, 'Sandbox transfer recorded')).toBe(true);
 }
 
 async function setField(
@@ -222,9 +388,12 @@ async function goToLogin(renderer: ReactTestRenderer.ReactTestRenderer) {
 
 async function completeRegistration(renderer: ReactTestRenderer.ReactTestRenderer) {
   await pressButton(renderer, 'Create an account');
+  await setField(renderer, 'Full name', 'Neema Joseph');
+  await setField(renderer, 'Mobile number', '0754 000 111');
+  await setField(renderer, 'Email address', 'neema@example.com');
   await setField(renderer, 'Password', 'password123');
   await setField(renderer, 'Confirm password', 'password123');
-  await pressButton(renderer, 'Create account');
+  await pressAndSettle(renderer, 'Create account');
   for (let index = 1; index <= 6; index += 1) {
     await setField(renderer, `Verification code digit ${index}`, '1');
   }
@@ -235,16 +404,18 @@ test('renders correctly', async () => {
   await renderApp();
 });
 
-test('opens SMS verification from account setup', async () => {
+test('creates an API account and opens sandbox verification', async () => {
   const renderer = await renderApp();
   await pressButton(renderer, 'Continue to AirLipa');
   await pressButton(renderer, 'Create an account');
+  await setField(renderer, 'Full name', 'Neema Joseph');
+  await setField(renderer, 'Mobile number', '0754 000 111');
+  await setField(renderer, 'Email address', 'neema@example.com');
   await setField(renderer, 'Password', 'password123');
   await setField(renderer, 'Confirm password', 'password123');
-  await pressButton(renderer, 'Create account');
-  expect(showsText(renderer, 'Check your phone')).toBe(true);
-  // The number collected at sign-up is the one the code is sent to.
-  expect(containsText(renderer, 'by SMS to +255 754 000 111')).toBe(true);
+  await pressAndSettle(renderer, 'Create account');
+  expect(showsText(renderer, 'Sandbox verification')).toBe(true);
+  expect(containsText(renderer, 'no SMS or email is sent')).toBe(true);
 });
 
 test('logs in and opens the wallet dashboard', async () => {
@@ -253,6 +424,31 @@ test('logs in and opens the wallet dashboard', async () => {
   expect(containsText(renderer, 'Habari, Neema')).toBe(true);
   // The dashboard renders the balance inside an interpolated line, so match on the fragment.
   expect(containsText(renderer, 'TZS 482,500')).toBe(true);
+});
+
+test('loads and saves profile fields through the API', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Account');
+  await pressButton(renderer, 'Your profile');
+  await pressButton(renderer, 'Personal information');
+  await setField(renderer, 'Full name', 'Neema Updated');
+  await setField(renderer, 'Email address', 'updated@example.com');
+  await setField(renderer, 'Phone number', '0713 004 551');
+  await pressAndSettle(renderer, 'Save changes');
+
+  expect(showsText(renderer, 'Neema Updated')).toBe(true);
+  expect(apiFetch).toHaveBeenCalledWith(
+    expect.stringContaining('/profile'),
+    expect.objectContaining({
+      method: 'PUT',
+      body: JSON.stringify({
+        name: 'Neema Updated',
+        email: 'updated@example.com',
+        phone: '+255713004551',
+      }),
+    }),
+  );
 });
 
 test('completes identity review and returns to login', async () => {
@@ -529,17 +725,17 @@ test('the transfer is authorised with a one-time code, not the app PIN', async (
   expect(hasInput(renderer, 'AirLipa PIN')).toBe(false);
   expect(containsText(renderer, 'Enter your PIN')).toBe(false);
   // The code is addressed to the account holder's own number, formatted, and the fee is named.
-  expect(containsText(renderer, 'Enter the 6-digit code sent to +255 754 000 111')).toBe(true);
+  expect(containsText(renderer, 'no SMS is sent')).toBe(true);
   expect(containsText(renderer, 'TZS 75,750 leaves your wallet, including a TZS 750 fee')).toBe(true);
   // An empty code is refused rather than sent.
   await pressButton(renderer, 'Send TZS 75,000');
   expect(containsText(renderer, 'Enter the 6-digit code to continue')).toBe(true);
-  expect(showsText(renderer, 'Transfer successful')).toBe(false);
+  expect(showsText(renderer, 'Sandbox transfer recorded')).toBe(false);
   // Non-digits and over-long input are refused per box.
   await setField(renderer, 'Transfer code digit 1', '12a3');
   expect(inputValue(renderer, 'Transfer code digit 1')).toBe('3');
   await pressButton(renderer, 'Resend code');
-  expect(containsText(renderer, 'New code sent to +255 754 000 111')).toBe(true);
+  expect(containsText(renderer, 'Sandbox mode does not send verification codes')).toBe(true);
   expect(inputValue(renderer, 'Transfer code digit 1')).toBe('');
 });
 
@@ -586,7 +782,7 @@ test('a transfer to a bank spelled out in full is still redacted on the PDF', as
   expect(containsText(renderer, 'National Bank of Commerce')).toBe(true);
   await pressButton(renderer, 'Continue to confirmation');
   await typeOtp(renderer, 'Transfer code digit');
-  await pressButton(renderer, 'Send TZS 75,000');
+  await pressAndSettle(renderer, 'Send TZS 75,000');
   await pressAndSettle(renderer, 'Download receipt as PDF');
   const write = BlobUtil.fs.writeFile as unknown as jest.Mock;
   const pdf = String.fromCharCode(...(write.mock.calls[0][1] as number[]));
@@ -634,8 +830,8 @@ test('adds money from a tapped provider and shows a top-up receipt', async () =>
   for (let index = 1; index <= 6; index += 1) {
     await setField(renderer, `Top-up code digit ${index}`, '1');
   }
-  await pressButton(renderer, 'Add TZS 50,000');
-  expect(showsText(renderer, 'Money added')).toBe(true);
+  await pressAndSettle(renderer, 'Add TZS 50,000');
+  expect(showsText(renderer, 'Sandbox top-up recorded')).toBe(true);
   await pressButton(renderer, 'Back to home');
   // The balance went up by the top-up, not down.
   expect(containsText(renderer, 'TZS 532,500')).toBe(true);
@@ -923,7 +1119,7 @@ test('the receipt cannot leave the app holding what the payload rules forbid', a
   await pressButton(renderer, 'Review transfer');
   await pressButton(renderer, 'Continue to confirmation');
   await typeOtp(renderer, 'Transfer code digit');
-  await pressButton(renderer, 'Send TZS 75,000');
+  await pressAndSettle(renderer, 'Send TZS 75,000');
 
   // The document is what normally leaves the app, so the fallback is forced in order to read the
   // text form and hold it against the same rules.
@@ -975,8 +1171,8 @@ test('a top-up receipt names the wallet the money came from', async () => {
   for (let index = 1; index <= 6; index += 1) {
     await setField(renderer, `Top-up code digit ${index}`, '4');
   }
-  await pressButton(renderer, 'Add TZS 50,000');
-  expect(showsText(renderer, 'Money added')).toBe(true);
+  await pressAndSettle(renderer, 'Add TZS 50,000');
+  expect(showsText(renderer, 'Sandbox top-up recorded')).toBe(true);
   expect(containsText(renderer, 'Top-up from')).toBe(true);
   expect(containsText(renderer, 'Added to')).toBe(true);
   expect(containsText(renderer, 'M-PESA')).toBe(true);
@@ -1009,14 +1205,14 @@ test('the last top-up step verifies an OTP instead of asking for the app PIN', a
   expect(containsText(renderer, 'verify the code') || containsText(renderer, 'Enter the 6-digit code')).toBe(true);
   // The code is addressed to the number that was entered, formatted - and to nothing else: the
   // operator is not named on this step, because the SMS is the only thing the user must act on.
-  expect(containsText(renderer, 'Enter the 6-digit code sent to +255 754 000 111')).toBe(true);
+  expect(containsText(renderer, 'no SMS is sent')).toBe(true);
   expect(containsText(renderer, 'M-PESA')).toBe(false);
   // Non-digits and over-long input are refused per box.
   await setField(renderer, 'Top-up code digit 1', '12a3');
   expect(inputValue(renderer, 'Top-up code digit 1')).toBe('3');
   // Resend clears the boxes and says where the new code went.
   await pressButton(renderer, 'Resend code');
-  expect(containsText(renderer, 'New code sent to +255 754 000 111')).toBe(true);
+  expect(containsText(renderer, 'Sandbox mode does not send verification codes')).toBe(true);
   expect(inputValue(renderer, 'Top-up code digit 1')).toBe('');
 });
 
@@ -1137,8 +1333,8 @@ test('completes a bill payment and shows its receipt', async () => {
   await pressButton(renderer, 'TANESCO - Electricity (LUKU)');
   await pressButton(renderer, 'Fetch bill');
   await pressButton(renderer, 'Continue to confirmation');
-  await pressButton(renderer, 'Pay bill');
-  expect(showsText(renderer, 'Bill payment receipt')).toBe(true);
+  await pressAndSettle(renderer, 'Pay bill');
+  expect(showsText(renderer, 'Sandbox bill payment recorded')).toBe(true);
 });
 
 // ---------------------------------------------------------------------------
@@ -1165,8 +1361,14 @@ async function openFundedDetail(
  * characters. The mobile route is the default, matching how the account was created.
  */
 async function submitCredentials(renderer: ReactTestRenderer.ReactTestRenderer) {
+  if (hasInput(renderer, 'Mobile number') && inputValue(renderer, 'Mobile number') === '') {
+    await setField(renderer, 'Mobile number', '0754 000 111');
+  }
+  if (hasInput(renderer, 'Email address') && inputValue(renderer, 'Email address') === '') {
+    await setField(renderer, 'Email address', 'neema@example.com');
+  }
   await setField(renderer, 'Password', 'password123');
-  await pressButton(renderer, 'Log in');
+  await pressAndSettle(renderer, 'Log in');
 }
 
 async function login(
@@ -1390,23 +1592,26 @@ test('registration collects a mobile number and normalises it to E.164', async (
   await pressButton(renderer, 'Create an account');
 
   expect(showsText(renderer, 'Mobile number')).toBe(true);
-  // Live feedback under the field, so the customer sees the number that will actually be dialled.
-  expect(containsText(renderer, 'Saved as +255 754 000 111')).toBe(true);
+  expect(containsText(renderer, 'Saved as +255 754 000 111')).toBe(false);
 
+  await setField(renderer, 'Full name', 'Neema Joseph');
   await setField(renderer, 'Mobile number', '0713 004 551');
   expect(containsText(renderer, 'Saved as +255 713 004 551')).toBe(true);
+  await setField(renderer, 'Email address', 'neema@example.com');
 
   await setField(renderer, 'Password', 'password123');
   await setField(renderer, 'Confirm password', 'password123');
-  await pressButton(renderer, 'Create account');
-  expect(showsText(renderer, 'Check your phone')).toBe(true);
-  expect(containsText(renderer, 'by SMS to +255 713 004 551')).toBe(true);
+  await pressAndSettle(renderer, 'Create account');
+  expect(showsText(renderer, 'Sandbox verification')).toBe(true);
+  expect(containsText(renderer, 'no SMS or email is sent')).toBe(true);
 });
 
 test('registration refuses a number that is not a Tanzanian mobile', async () => {
   const renderer = await renderApp();
   await pressButton(renderer, 'Continue to AirLipa');
   await pressButton(renderer, 'Create an account');
+  await setField(renderer, 'Full name', 'Neema Joseph');
+  await setField(renderer, 'Email address', 'neema@example.com');
   await setField(renderer, 'Mobile number', '0713');
   expect(containsText(renderer, 'Not a Tanzanian mobile number yet')).toBe(true);
 
@@ -1414,9 +1619,9 @@ test('registration refuses a number that is not a Tanzanian mobile', async () =>
   await setField(renderer, 'Confirm password', 'password123');
   await pressButton(renderer, 'Create account');
 
-  expect(containsText(renderer, 'Enter a reachable Tanzanian mobile number')).toBe(true);
-  // Refused before the account is created, so no verification SMS is ever sent.
-  expect(containsText(renderer, 'Check your phone')).toBe(false);
+  expect(containsText(renderer, 'Enter a Tanzanian mobile number')).toBe(true);
+  // Refused before the account is created.
+  expect(containsText(renderer, 'Sandbox verification')).toBe(false);
 });
 
 test('local, international and trunk forms of one number all sign in', async () => {
@@ -1914,9 +2119,12 @@ test('the onboarding run carries no dock, and signing in brings it back', async 
   expect(docked()).toBe(0);
   await pressButton(renderer, 'Create an account');
   expect(docked()).toBe(0);
+  await setField(renderer, 'Full name', 'Neema Joseph');
+  await setField(renderer, 'Mobile number', '0754 000 111');
+  await setField(renderer, 'Email address', 'neema@example.com');
   await setField(renderer, 'Password', 'password123');
   await setField(renderer, 'Confirm password', 'password123');
-  await pressButton(renderer, 'Create account');
+  await pressAndSettle(renderer, 'Create account');
   expect(docked()).toBe(0);
   for (let index = 1; index <= 6; index += 1) {
     await setField(renderer, `Verification code digit ${index}`, '1');
@@ -1930,7 +2138,8 @@ test('the onboarding run carries no dock, and signing in brings it back', async 
 
   // Sign-in is the boundary: the first signed-in screen has the bar.
   await setField(renderer, 'Password', 'password123');
-  await pressButton(renderer, 'Log in');
+  await setField(renderer, 'Mobile number', '0754 000 111');
+  await pressAndSettle(renderer, 'Log in');
   expect(docked()).toBe(1);
 });
 

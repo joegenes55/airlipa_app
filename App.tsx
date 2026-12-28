@@ -45,17 +45,24 @@ import {
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
 import BlobUtil from 'react-native-blob-util';
+import {
+  createSandboxBillPayment,
+  createSandboxDeposit,
+  createSandboxTransfer,
+  loginAccount,
+  logoutAccount,
+  registerAccount,
+  updateProfile,
+  type ApiDashboard,
+  type ApiTransaction,
+} from './src/api';
 import { DISCLAIMERS, assertSharePayloadSafe, redactForOutbound } from './src/protectedPayment/share';
 import {
   buildReceiptPdfBytes,
   receiptPdfFileName,
   type ReceiptPdfData,
 } from './src/receiptPdf';
-import {
-  canReceiveSms,
-  formatMsisdn,
-  isTanzanianMobile,
-} from './src/phone';
+import { formatMsisdn, isTanzanianMobile } from './src/phone';
 import {
   ProtectedPaymentEngine,
   createPilotDraft,
@@ -197,44 +204,15 @@ const splashImages = [
   require('./assets/auth/splash_two.jpg'),
 ];
 
-const initialTransactions: Transaction[] = [
-  {
-    id: 'TX-28491',
-    title: 'TANESCO - LUKU',
-    detail: 'Electricity bill',
-    amount: 20000,
-    kind: 'bill',
-    status: 'Completed',
-    date: 'Today, 9:24 AM',
-  },
-  {
-    id: 'TX-28487',
-    title: 'Asha Mushi',
-    detail: 'Bank transfer',
-    amount: 75000,
-    kind: 'sent',
-    status: 'Completed',
-    date: 'Today, 8:16 AM',
-  },
-  {
-    id: 'TX-28452',
-    title: 'Wallet withdrawal',
-    detail: 'NMB Bank',
-    amount: 80000,
-    kind: 'withdrawal',
-    status: 'Processing',
-    date: 'Yesterday, 4:40 PM',
-  },
-  {
-    id: 'TX-28396',
-    title: 'Payment from Juma',
-    detail: 'Wallet transfer',
-    amount: 125000,
-    kind: 'received',
-    status: 'Completed',
-    date: 'Yesterday, 11:02 AM',
-  },
-];
+const EMPTY_TRANSACTION: Transaction = {
+  id: '',
+  title: '',
+  detail: '',
+  amount: 0,
+  kind: 'sent',
+  status: '',
+  date: '',
+};
 
 function App() {
   return (
@@ -251,24 +229,27 @@ function AppContent() {
   const [identityEntryScreen, setIdentityEntryScreen] = useState<Screen>('verify');
   const [code, setCode] = useState(['', '', '', '', '', '']);
   const [codeMessage, setCodeMessage] = useState('');
-  const [email, setEmail] = useState('neema@example.com');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [registerPassword, setRegisterPassword] = useState('');
   const [registerConfirm, setRegisterConfirm] = useState('');
   const [registerError, setRegisterError] = useState('');
   const [loginMethod, setLoginMethod] = useState<'MOBILE' | 'EMAIL'>('MOBILE');
   const [loginError, setLoginError] = useState('');
+  const [profileError, setProfileError] = useState('');
   const [recoveryMethod, setRecoveryMethod] = useState<'MOBILE' | 'EMAIL'>('MOBILE');
-  const [fullName, setFullName] = useState('Neema Joseph');
-  const [phoneNumber, setPhoneNumber] = useState('0754 000 111');
+  const [fullName, setFullName] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
   const [nationalId, setNationalId] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [identityDocumentUploaded, setIdentityDocumentUploaded] = useState(false);
   const [showBalance, setShowBalance] = useState(true);
-  const [balance, setBalance] = useState(482500);
-  const [transactions, setTransactions] = useState(initialTransactions);
+  const [balance, setBalance] = useState(0);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [selectedTransaction, setSelectedTransaction] =
-    useState<Transaction>(initialTransactions[0]);
+    useState<Transaction>(EMPTY_TRANSACTION);
+  const [apiToken, setApiToken] = useState<string | null>(null);
+  const [apiBusy, setApiBusy] = useState(false);
   /**
    * The send flow's destination. One screen, two shapes: a mobile wallet is reached by MSISDN and a
    * bank account by number, so the fields under the tabs change but the recipient's name does not.
@@ -287,11 +268,7 @@ function AppContent() {
   const [transferAccount, setTransferAccount] = useState('');
   const [transferError, setTransferError] = useState('');
   const [transferAmount, setTransferAmount] = useState('75000');
-  /**
-   * Step 4 authorises an outbound payment with a one-time code on the account holder's own number,
-   * the same proof the top-up uses. The app PIN is what unlocks the app; it is not evidence that the
-   * person holding the phone approved this particular transfer.
-   */
+  /** Sandbox-only confirmation digits; the API does not send or validate an OTP. */
   const [transferOtp, setTransferOtp] = useState(['', '', '', '', '', '']);
   const [transferOtpMessage, setTransferOtpMessage] = useState('');
   const [depositAmount, setDepositAmount] = useState('50000');
@@ -307,11 +284,7 @@ function AppContent() {
     Partial<Record<DepositProviderKey, string>>
   >({});
   const [depositError, setDepositError] = useState('');
-  /**
-   * Step 3 verifies a one-time code, not the AirLipa PIN. A top-up is authorised on the wallet itself,
-   * so the proof the provider gives the user is an OTP on the number they just entered - asking for
-   * the app PIN here would prove the wrong thing.
-   */
+  /** Sandbox-only confirmation digits; no provider or SMS service is contacted. */
   const [depositOtp, setDepositOtp] = useState(['', '', '', '', '', '']);
   const [depositOtpMessage, setDepositOtpMessage] = useState('');
   /**
@@ -323,6 +296,7 @@ function AppContent() {
   const [billProvider, setBillProvider] = useState('TANESCO - Electricity (LUKU)');
   const [billReference, setBillReference] = useState('0420 6812');
   const [billAmount, setBillAmount] = useState('20000');
+  const [billError, setBillError] = useState('');
   const [controlNumber, setControlNumber] = useState('');
   const [billOrigin, setBillOrigin] = useState<'bills' | 'government'>('bills');
   const [transactionFilter, setTransactionFilter] = useState('All');
@@ -380,6 +354,197 @@ function AppContent() {
     return () => clearInterval(timer);
   }, [screen]);
 
+  const applyDashboard = (dashboard: ApiDashboard) => {
+    setFullName(dashboard.user.name);
+    setEmail(dashboard.user.email);
+    setPhoneNumber(dashboard.user.phone ?? '');
+    setBalance(dashboard.wallet.balance);
+    setTransactions(dashboard.transactions);
+    if (dashboard.transactions.length > 0) {
+      setSelectedTransaction(dashboard.transactions[0]);
+    }
+  };
+
+  const handleRegister = async () => {
+    if (apiBusy) {
+      return;
+    }
+    if (fullName.trim() === '') {
+      setRegisterError('Enter your full name to continue.');
+      return;
+    }
+    if (!isTanzanianMobile(phoneNumber)) {
+      setRegisterError(
+        'Enter a Tanzanian mobile number, e.g. 0713 004 551 or +255 713 004 551.',
+      );
+      return;
+    }
+    if (!email.includes('@')) {
+      setRegisterError('Enter a valid email address.');
+      return;
+    }
+    if (registerPassword.length < 8) {
+      setRegisterError('Your password needs at least 8 characters.');
+      return;
+    }
+    if (registerPassword !== registerConfirm) {
+      setRegisterError('Passwords do not match. Try again.');
+      return;
+    }
+
+    setRegisterError('');
+    setApiBusy(true);
+    try {
+      const result = await registerAccount({
+        name: fullName.trim(),
+        email: email.trim(),
+        phone: formatMsisdn(phoneNumber).replace(/\s/g, ''),
+        password: registerPassword,
+        password_confirmation: registerConfirm,
+      });
+      setApiToken(result.token);
+      applyDashboard(result);
+      setPassword('');
+      setRegisterPassword('');
+      setRegisterConfirm('');
+      setCode(['', '', '', '', '', '']);
+      setPhoneNumber(formatMsisdn(phoneNumber));
+      setScreen('verify');
+    } catch (error) {
+      setRegisterError(
+        error instanceof Error ? error.message : 'Account creation failed. Try again.',
+      );
+    } finally {
+      setApiBusy(false);
+    }
+  };
+
+  const handleLogin = async () => {
+    if (apiBusy) {
+      return;
+    }
+    if (loginMethod === 'MOBILE' && !isTanzanianMobile(phoneNumber)) {
+      setLoginError('Enter the mobile number on your account, e.g. 0713 004 551.');
+      return;
+    }
+    if (loginMethod === 'EMAIL' && !email.includes('@')) {
+      setLoginError('Enter a valid email address.');
+      return;
+    }
+    if (password.length < 8) {
+      setLoginError('Enter your password (at least 8 characters).');
+      return;
+    }
+
+    setLoginError('');
+    setApiBusy(true);
+    try {
+      const identifier =
+        loginMethod === 'MOBILE'
+          ? formatMsisdn(phoneNumber).replace(/\s/g, '')
+          : email.trim();
+      const result = await loginAccount(identifier, password);
+      setApiToken(result.token);
+      applyDashboard(result);
+      setPassword('');
+      setScreen('home');
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : 'Login failed. Try again.');
+    } finally {
+      setApiBusy(false);
+    }
+  };
+
+  const submitWalletAction = async (
+    action: (
+      token: string,
+    ) => Promise<{
+      transaction: ApiTransaction;
+      wallet: { balance: number; currency: 'TZS' };
+    }>,
+    receiptScreen: Screen,
+    reportError: (message: string) => void,
+  ) => {
+    if (apiToken === null) {
+      reportError('Your session has ended. Log in again before continuing.');
+      setScreen('login');
+      return;
+    }
+    if (apiBusy) {
+      return;
+    }
+
+    setApiBusy(true);
+    try {
+      const result = await action(apiToken);
+      setBalance(result.wallet.balance);
+      setTransactions(current => [result.transaction, ...current]);
+      setSelectedTransaction(result.transaction);
+      reportError('');
+      setScreen(receiptScreen);
+    } catch (error) {
+      reportError(
+        error instanceof Error ? error.message : 'The sandbox payment could not be recorded.',
+      );
+    } finally {
+      setApiBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    const token = apiToken;
+    setApiToken(null);
+    setTransactions([]);
+    setBalance(0);
+    setPassword('');
+    setScreen('login');
+
+    if (token !== null) {
+      try {
+        await logoutAccount(token);
+      } catch (error) {
+        setLoginError(
+          `Signed out on this device, but server token revocation failed: ${
+            error instanceof Error ? error.message : 'unknown API error'
+          }`,
+        );
+      }
+    }
+  };
+
+  const handleUpdateProfile = async () => {
+    if (apiToken === null) {
+      setProfileError('Your session has ended. Log in again before changing your profile.');
+      return;
+    }
+    if (fullName.trim() === '' || !email.includes('@') || !isTanzanianMobile(phoneNumber)) {
+      setProfileError('Enter your name, a valid email address, and a Tanzanian mobile number.');
+      return;
+    }
+
+    setProfileError('');
+    setApiBusy(true);
+    try {
+      const result = await updateProfile(apiToken, {
+        name: fullName.trim(),
+        email: email.trim(),
+        phone: formatMsisdn(phoneNumber).replace(/\s/g, ''),
+      });
+      setFullName(result.user.name);
+      setEmail(result.user.email);
+      setPhoneNumber(
+        result.user.phone === null ? '' : formatMsisdn(result.user.phone),
+      );
+      setScreen('profile');
+    } catch (error) {
+      setProfileError(
+        error instanceof Error ? error.message : 'Profile update failed. Try again.',
+      );
+    } finally {
+      setApiBusy(false);
+    }
+  };
+
   const goBack = () => {
     const previous: Partial<Record<Screen, Screen>> = {
       verify: 'register',
@@ -428,41 +593,6 @@ function AppContent() {
       help: 'profile',
     };
     setScreen(previous[screen] ?? 'home');
-  };
-
-  const addTransaction = (
-    title: string,
-    detail: string,
-    amount: string,
-    kind: Transaction['kind'],
-    receiptScreen: Screen,
-    fee = 0,
-  ) => {
-    const item: Transaction = {
-      id: `TX-${Date.now().toString().slice(-6)}`,
-      title,
-      detail,
-      amount: Number(amount.replace(/\D/g, '')) || 0,
-      kind,
-      // Recorded, not implied: a receipt may only print a fee the ledger actually charged.
-      fee,
-      status: 'Completed',
-      date: 'Just now',
-      at: new Date().toISOString(),
-    };
-    setTransactions(current => [item, ...current]);
-    if (kind === 'sent' || kind === 'bill' || kind === 'withdrawal') {
-      // The fee leaves the wallet with the transfer. Showing a total the balance never paid is how a
-      // receipt ends up disagreeing with the account it came from.
-      setBalance(current => Math.max(0, current - item.amount - fee));
-    }
-    if (kind === 'deposit') {
-      // A top-up must move the balance the opposite way to a withdrawal. Same button label,
-      // opposite sign, would be the worst kind of demo bug.
-      setBalance(current => current + item.amount);
-    }
-    setSelectedTransaction(item);
-    setScreen(receiptScreen);
   };
 
   /**
@@ -530,6 +660,7 @@ function AppContent() {
   const transferAmountValue = Number(transferAmount.replace(/\D/g, '')) || 0;
   const transferFeeValue = transferFee(transferChannel, transferAmountValue);
   const transferTotal = transferAmountValue + transferFeeValue;
+  const billAmountValue = Number(billAmount.replace(/\D/g, '')) || 0;
   /** True once the destination is complete enough to show back to the user as a chip. */
   const destinationReady =
     transferChannel === 'mobile'
@@ -665,7 +796,7 @@ function AppContent() {
         <Text style={styles.kicker}>CREATE YOUR ACCOUNT</Text>
         <Text style={styles.authHeadline}>Your mobile, then your email</Text>
         <Text style={styles.authSub}>
-          Payment alerts and sign-in go to your mobile. Receipts and statements go to your email.
+          Your mobile number and email identify your AirLipa sandbox account.
         </Text>
         <AuthField
           label="Full name"
@@ -721,38 +852,7 @@ function AppContent() {
         )}
         <AuthPrimaryButton
           title="Create account"
-          onPress={() => {
-            if (fullName.trim() === '') {
-              setRegisterError('Enter your full name to continue.');
-              return;
-            }
-            if (!isTanzanianMobile(phoneNumber)) {
-              setRegisterError(
-                'Enter a reachable Tanzanian mobile number, e.g. 0713 004 551 or +255 713 004 551.',
-              );
-              return;
-            }
-            if (!canReceiveSms(phoneNumber)) {
-              setRegisterError('This number cannot receive the verification SMS. Check the digits.');
-              return;
-            }
-            if (!email.includes('@')) {
-              setRegisterError('Enter a valid email address.');
-              return;
-            }
-            if (registerPassword.length < 8) {
-              setRegisterError('Your password needs at least 8 characters.');
-              return;
-            }
-            if (registerPassword !== registerConfirm) {
-              setRegisterError('Passwords do not match. Try again.');
-              return;
-            }
-            setRegisterError('');
-            setPhoneNumber(formatMsisdn(phoneNumber));
-            setPassword('');
-            setScreen('verify');
-          }}
+          onPress={() => void handleRegister()}
         />
         <View style={styles.authSwitch}>
           <Text style={styles.authSwitchText}>Already have an account? </Text>
@@ -764,10 +864,9 @@ function AppContent() {
     content = (
       <AuthShell onBack={goBack} step="02 — 03">
         <Text style={styles.kicker}>ACCOUNT VERIFICATION</Text>
-        <Text style={styles.authHeadline}>Check your phone</Text>
+        <Text style={styles.authHeadline}>Sandbox verification</Text>
         <Text style={styles.authSub}>
-          We sent a 6-digit code by SMS to {phoneNumber}, and a copy to {email}. Enter it below to
-          continue.
+          Sandbox account only: no SMS or email is sent. Enter any 6 digits to continue.
         </Text>
         <View style={styles.codeRow}>
           {code.map((digit, index) => (
@@ -794,7 +893,7 @@ function AppContent() {
           <Text
             accessibilityRole="alert"
             style={
-              codeMessage.startsWith('Email verified')
+              codeMessage.startsWith('Sandbox verification')
                 ? styles.successMessage
                 : styles.errorMessage
             }>
@@ -805,7 +904,7 @@ function AppContent() {
           title="Verify account"
           onPress={() => {
             if (code.every(Boolean)) {
-              setCodeMessage('Email verified. Your account is ready.');
+              setCodeMessage('Sandbox verification complete. Your account is ready.');
               setIdentityEntryScreen('verify');
               setScreen('identity');
             } else {
@@ -814,15 +913,15 @@ function AppContent() {
           }}
         />
         <AuthLink
-          title="Request a new code"
+          title="Clear code fields"
           onPress={() => {
             setCode(['', '', '', '', '', '']);
-            setCodeMessage('A new verification code has been sent.');
+            setCodeMessage('Sandbox mode does not send verification codes.');
           }}
         />
         <AuthNote
-          title="No code yet?"
-          message="Check your spam folder, or wait a moment and request a new code."
+          title="About verification"
+          message="Verification is simulated in this sandbox. Enter any six digits; no message is sent."
         />
       </AuthShell>
     );
@@ -904,30 +1003,7 @@ function AppContent() {
         )}
         <AuthPrimaryButton
           title="Log in"
-          onPress={() => {
-            // The identifier is checked before the network would ever be touched, so a typo costs
-            // nothing and never locks the account. Password policy stays identical for both routes.
-            if (loginMethod === 'MOBILE' && !isTanzanianMobile(phoneNumber)) {
-              setLoginError(
-                'Enter the mobile number on your account, e.g. 0713 004 551.',
-              );
-              return;
-            }
-            if (loginMethod === 'EMAIL' && !email.includes('@')) {
-              setLoginError('Enter a valid email address.');
-              return;
-            }
-            if (password.length < 8) {
-              setLoginError('Enter your password (at least 8 characters).');
-              return;
-            }
-            setLoginError('');
-            if (loginMethod === 'MOBILE') {
-              setPhoneNumber(formatMsisdn(phoneNumber));
-            }
-            setPassword('');
-            setScreen('home');
-          }}
+          onPress={() => void handleLogin()}
         />
         <AuthLink
           title="Forgot password?"
@@ -1154,6 +1230,11 @@ function AppContent() {
             onPress={() => setScreen('notifications')}
           />
         </View>
+
+        <InfoBanner
+          title="Sandbox wallet"
+          message="Balance and payments are simulated test data. No bank, operator, or bill provider is contacted."
+        />
 
         <View style={styles.walletPanel}>
           <View style={styles.walletSheen} />
@@ -1544,8 +1625,7 @@ function AppContent() {
         </View>
         <Text style={styles.pageTitle}>Code Verification</Text>
         <Text style={styles.mutedText}>
-          Enter the 6-digit code sent to{' '}
-          {phoneNumber.trim() === '' ? 'your phone' : formatMsisdn(phoneNumber)}. TZS{' '}
+          Sandbox only: no SMS is sent. Enter any 6 digits to record this simulated transfer. TZS{' '}
           {amountText(String(transferTotal))} leaves your wallet, including a{' '}
           TZS {amountText(String(transferFeeValue))} fee.
         </Text>
@@ -1588,15 +1668,23 @@ function AppContent() {
               return;
             }
             setTransferOtpMessage('');
-            addTransaction(
-              transferRecipient.trim() || 'Transfer',
-              transferChannel === 'mobile'
-                ? `${transferProvider?.name ?? 'Mobile money'} \u00b7 Mobile wallet`
-                : `${transferBank?.name ?? 'Bank'} \u00b7 Bank transfer`,
-              transferAmount,
-              'sent',
+            void submitWalletAction(
+              token =>
+                createSandboxTransfer(token, {
+                  recipient: transferRecipient.trim() || 'Transfer',
+                  channel: transferChannel,
+                  provider:
+                    transferChannel === 'mobile'
+                      ? transferProvider?.name ?? 'Mobile money'
+                      : transferBank?.name ?? 'Bank',
+                  destination:
+                    transferChannel === 'mobile'
+                      ? formatMsisdn(transferNumber)
+                      : transferAccount.replace(/\D/g, ''),
+                  amount: transferAmountValue,
+                }),
               'send-receipt',
-              transferFeeValue,
+              setTransferOtpMessage,
             );
           }}
         />
@@ -1605,9 +1693,7 @@ function AppContent() {
           onPress={() => {
             setTransferOtp(['', '', '', '', '', '']);
             setTransferOtpMessage(
-              `New code sent to ${
-                phoneNumber.trim() === '' ? 'your phone' : formatMsisdn(phoneNumber)
-              }.`,
+              'Sandbox mode does not send verification codes.',
             );
           }}
           style={({ pressed }) => [styles.linkButton, pressed && styles.pressed]}
@@ -1621,7 +1707,7 @@ function AppContent() {
     content = transactionReceiptPage(
       page,
       selectedTransaction,
-      'Transfer successful',
+      'Sandbox transfer recorded',
       () => setScreen('home'),
       () => setScreen('transactions'),
       receiptActions,
@@ -1697,8 +1783,7 @@ function AppContent() {
               setDepositError(`Enter the ${depositProvider?.name ?? ''} number to top up.`);
               return;
             }
-            // Same validator sign-up uses, so a number that cannot receive an SMS here cannot be
-            // typed here either. It accepts 07x/06x, +2557x and the spaced forms.
+            // Use the same Tanzanian mobile-number shape that account registration accepts.
             if (!isTanzanianMobile(depositNumber)) {
               setDepositError('That is not a Tanzanian mobile number. Use 06x or 07x, e.g. 0754 000 111.');
               return;
@@ -1756,12 +1841,8 @@ function AppContent() {
           <Icon name="shield" size={21} tone={colors.blue} />
         </View>
         <Text style={styles.pageTitle}>Code Verification</Text>
-        {/* Only the number: the user already chose the provider on the previous screen and the code
-            arrives as an SMS, so the one thing they need here is which phone to look at. Naming the
-            operator again would be talking about the app's own bookkeeping. */}
         <Text style={styles.mutedText}>
-          Enter the 6-digit code sent to{' '}
-          {depositNumber.trim() === '' ? 'your phone' : formatMsisdn(depositNumber)}.
+          Sandbox only: no SMS is sent. Enter any 6 digits to record a simulated top-up.
         </Text>
         <View style={styles.codeRow}>
           {depositOtp.map((digit, index) => (
@@ -1801,12 +1882,15 @@ function AppContent() {
               return;
             }
             setDepositOtpMessage('');
-            addTransaction(
-              'Wallet top-up',
-              depositProvider?.name ?? 'Mobile wallet',
-              depositAmount,
-              'deposit',
+            void submitWalletAction(
+              token =>
+                createSandboxDeposit(token, {
+                  provider: depositProvider?.name ?? 'Mobile wallet',
+                  destination: formatMsisdn(depositNumber),
+                  amount: Number(depositAmount.replace(/\D/g, '')) || 0,
+                }),
               'deposit-receipt',
+              setDepositOtpMessage,
             );
           }}
         />
@@ -1814,11 +1898,7 @@ function AppContent() {
           accessibilityLabel="Resend code"
           onPress={() => {
             setDepositOtp(['', '', '', '', '', '']);
-            setDepositOtpMessage(
-              `New code sent to ${
-                depositNumber.trim() === '' ? 'your phone' : formatMsisdn(depositNumber)
-              }.`,
-            );
+            setDepositOtpMessage('Sandbox mode does not send verification codes.');
           }}
           style={({ pressed }) => [styles.linkButton, pressed && styles.pressed]}>
           <Text style={styles.linkText}>Resend code</Text>
@@ -1830,7 +1910,7 @@ function AppContent() {
     content = transactionReceiptPage(
       page,
       selectedTransaction,
-      'Money added',
+      'Sandbox top-up recorded',
       () => setScreen('home'),
       () => setScreen('transactions'),
       receiptActions,
@@ -1865,8 +1945,8 @@ function AppContent() {
           ))}
         </View>
         <InfoBanner
-          title="Pay a government control number"
-          message="Enter a control number to find and pay a government invoice."
+          title="Sandbox government entry"
+          message="Government control numbers are not looked up or paid; this flow only records a simulated ledger entry."
         />
         <SecondaryButton
           title="Government payments"
@@ -1900,8 +1980,8 @@ function AppContent() {
           keyboardType="number-pad"
         />
         <InfoBanner
-          title="Flexible amount"
-          message="The amount is checked against the provider before you review and pay."
+          title="Sandbox entry"
+          message="This flow does not contact the bill provider or settle a real payment."
         />
         <PrimaryButton title="Fetch bill" onPress={() => setScreen('bill-review')} />
       </>,
@@ -1917,15 +1997,15 @@ function AppContent() {
           rows={[
             ['Provider', billProvider],
             ['Reference', billReference || '9912 3456 7890'],
-            ['Customer', 'Neema Joseph'],
+            ['Customer', fullName],
             ['Amount', `TZS ${amountText(billAmount)}`],
             ['Payment fee', 'TZS 500'],
-            ['Total', `TZS ${amountText(billAmount)}`],
+            ['Total', `TZS ${amountText(String(billAmountValue + 500))}`],
           ]}
         />
         <InfoBanner
-          title="Check your bill details"
-          message="Confirm the name and amount before authorizing this payment."
+          title="Sandbox only"
+          message="No bill provider is contacted. The wallet ledger will record a simulated payment and TZS 500 fee."
         />
         <PrimaryButton title="Continue to confirmation" onPress={() => setScreen('bill-confirm')} />
       </>,
@@ -1938,25 +2018,25 @@ function AppContent() {
         <StepLabel step="4" total="4" label="Confirm payment" />
         <Text style={styles.pageTitle}>Confirm bill payment</Text>
         <Text style={styles.mutedText}>
-          Enter your PIN to pay TZS {amountText(billAmount)}.
+          This is a sandbox entry only. No PIN is checked and no bill provider is contacted.
         </Text>
-        <Field
-          label="AirLipa PIN"
-          value={password}
-          onChangeText={setPassword}
-          placeholder="Enter your PIN"
-          keyboardType="number-pad"
-          secureTextEntry
-        />
+        {billError !== '' && (
+          <Text accessibilityRole="alert" style={styles.errorMessage}>
+            {billError}
+          </Text>
+        )}
         <PrimaryButton
           title="Pay bill"
           onPress={() =>
-            addTransaction(
-              billProvider,
-              billReference,
-              billAmount,
-              'bill',
+            void submitWalletAction(
+              token =>
+                createSandboxBillPayment(token, {
+                  provider: billProvider,
+                  reference: billReference,
+                  amount: Number(billAmount.replace(/\D/g, '')) || 0,
+                }),
               'bill-receipt',
+              setBillError,
             )
           }
         />
@@ -1968,8 +2048,8 @@ function AppContent() {
       page,
       selectedTransaction,
       billProvider === 'Government payment'
-        ? 'Government payment receipt'
-        : 'Bill payment receipt',
+        ? 'Sandbox government entry recorded'
+        : 'Sandbox bill payment recorded',
       () => setScreen('bills'),
       () => setScreen('transactions'),
       receiptActions,
@@ -1990,8 +2070,8 @@ function AppContent() {
           keyboardType="number-pad"
         />
         <InfoBanner
-          title="Secure payment"
-          message="We'll retrieve the bill details before asking you to authorize payment."
+          title="Sandbox only"
+          message="No government provider is contacted. Review the details before recording a simulated entry."
         />
         <PrimaryButton
           title="Find control number"
@@ -2007,7 +2087,7 @@ function AppContent() {
       { subtitle: 'CONTROL NUMBER', onBack: goBack },
     );
   } else if (screen === 'transactions') {
-    const filters = ['All', 'Completed', 'Processing'];
+    const filters = ['All', 'Simulated'];
     const filtered = transactions.filter(
       item => transactionFilter === 'All' || item.status === transactionFilter,
     );
@@ -2889,7 +2969,7 @@ function AppContent() {
           detail="Review AirLipa policies"
           onPress={() => setScreen('terms')}
         />
-        <SecondaryButton title="Log out" onPress={() => setScreen('login')} />
+        <SecondaryButton title="Log out" onPress={() => void handleLogout()} />
       </>,
       { onBack: goBack },
     );
@@ -2920,11 +3000,15 @@ function AppContent() {
           keyboardType="phone-pad"
         />
         <InfoBanner
-          title="Verified account"
-          message="Contact support if you need to change your verified phone number."
-          tone="success"
+          title="Sandbox profile"
+          message="Profile changes are saved to this sandbox account. Phone verification is not performed."
         />
-        <PrimaryButton title="Save changes" onPress={() => setScreen('profile')} />
+        {profileError !== '' && (
+          <Text accessibilityRole="alert" style={styles.errorMessage}>
+            {profileError}
+          </Text>
+        )}
+        <PrimaryButton title="Save changes" onPress={() => void handleUpdateProfile()} />
       </>,
       { onBack: goBack },
     );
