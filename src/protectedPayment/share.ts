@@ -318,8 +318,14 @@ export type PayloadViolation = { rule: string; detail: string };
  *
  * Exported because the receipt share path has to apply the same rule to whatever the ledger happens
  * to hold, and a second copy of this list would drift from the validator it is supposed to agree with.
+ *
+ * It has to stay in step with the destination picker in `App.tsx`: every bank and every wallet
+ * operator a user can choose must appear here, because a name the user can type into a transfer is a
+ * name that can otherwise ride out of the app inside a receipt. `M-PESA` was missing from the list
+ * while `HALOPESA` and `AIRTEL` were in it, so a top-up receipt named its custody route over chat
+ * while an equivalent HaloPesa one did not.
  */
-export const INSTITUTION_TOKENS = /\b(NMB|CRDB|NBC|TPB|AIRTEL|TIGO|VODACOM|HALOPESA)\b/i;
+export const INSTITUTION_TOKENS =   /\b(NMB|CRDB|NBC|TPB|STANBIC|KCB|AZANIA|AIRTEL|TIGO|VODACOM|HALOPESA|M-PESA|MPESA|YAS|NATIONAL BANK OF COMMERCE)\b/i;
 
 /** PD-03's shape, kept identical to the check in inspectSharePayload so redaction satisfies it. */
 export const EMBEDDED_PHONE = /\+?\d{9,}/g;

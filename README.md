@@ -66,6 +66,39 @@ QR codes are still rendered from a `data:image/png;base64,` URI built by
 `src/protectedPayment/qr.ts`; that path deliberately avoids SVG and was not changed when the icons
 moved to Lucide.
 
+### Sending money
+
+Four steps, one decision at a time: **recipient** → **amount** → **review** → **code**.
+
+The first screen asks the one question a transfer actually has: *where is the money going*. A segmented
+control picks the lane — **Mobile money** or **Bank account** — and only the fields for that lane are
+rendered. A mobile wallet is reached by MSISDN, so choosing the operator reveals its number field (an
+unselected wallet has no number to ask for); a bank account is reached by bank plus account number, so
+the same tab reveals a bank picker instead. Once the destination is complete it is shown back as a chip —
+mark, name, where it lands — and that chip is carried through the remaining steps, because the question
+a transfer screen has to keep answering while you type an amount is *to whom*.
+
+Two rules hold across the flow:
+
+- **The mark, not the name.** A wallet row shows the operator's logo, the way the top-up review does.
+  A bank has no licensed artwork to ship, so the same slot prints its acronym in a tinted tile — a
+  letter tile is honest about standing in, where an invented logo is not. Both keep the institution's
+  name as the accessibility label.
+- **Nothing is prefilled.** A form that arrives half-filled is the version that gets sent by accident.
+  Tapping a saved beneficiary fills the form for that beneficiary's own lane instead.
+
+**What it costs is shown while it is typed.** A bank transfer is a flat TZS 500; a move into a mobile
+wallet is 1% of the amount, floored at TZS 50 and capped at TZS 1,200 (`transferFee`). The amount screen
+prints the fee, the total that leaves the wallet, and the balance after it, so a charge is never
+discovered on the last step. The fee is recorded on the ledger entry (`Transaction.fee`) rather than
+recomputed later, and it is deducted from the balance together with the transfer — a receipt may only
+print a fee the ledger actually charged.
+
+**The last step is a one-time code, not the app PIN** — the same shape `Add money` uses. The PIN is what
+unlocks the app; it is not evidence that the person holding the phone approved *this* transfer. The code
+goes to the account holder's own number, the screen names the total that will leave the wallet, and
+`Resend code` clears the boxes and says where the new one went.
+
 ### Payment receipts
 
 Every payment receipt screen can be **shared** and **downloaded**, and both carry the same document:
@@ -95,6 +128,12 @@ document is produced — both the downloaded file and the one handed to the shar
 not-proof-of-payment line is printed on it. The fallback text is redacted the same way. The screen
 keeps the full record. `assertSharePayloadSafe` is called at send time, so a future ledger field that
 carries something forbidden fails in development instead of shipping.
+
+`INSTITUTION_TOKENS` is written against acronyms, so the sentence it had to learn is
+`National Bank of Commerce`: the ledger stores the name a bank picker shows, and an acronym-only pattern
+let that one destination walk out of the app in full. Because the list is a rule kept in two places, the
+test suite reads `TRANSFER_BANKS` and the operator list out of `App.tsx` and requires every name to match
+the pattern — adding a bank to the picker without adding it to PD-02 fails the build.
 
 Because `react-native-svg` and `react-native-blob-util` are autolinked native code, this branch needs a **rebuild**, not a Metro
 reload:
