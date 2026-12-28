@@ -1,5 +1,6 @@
-import React, { ReactNode, useEffect, useMemo, useState } from 'react';
+import React, { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   // `Dimensions` is already the name of an engine type, so the RN module comes in aliased.
   Dimensions as WindowDimensions,
   Image,
@@ -201,6 +202,53 @@ const EMPTY_TRANSACTION: Transaction = {
   date: '',
 };
 
+/**
+ * How long a tap is acknowledged before its result replaces it.
+ *
+ * The point of the spinner is to answer "did my tap land?" while the answer is still being worked
+ * out. Most commands are local today and would return inside one frame, so without this window the
+ * spinner would never be painted and the screen would simply jump — the very doubt this removes. The
+ * window is the same space a network round trip fills once a command talks to the API; when it does,
+ * the request runs inside it rather than after it.
+ */
+const WORK_FEEDBACK_FLOOR_MS = 450;
+
+function waitFor(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/**
+ * One user action at a time, with a busy flag the button can draw.
+ *
+ * `run(key, work)` marks the action in flight, holds the flag long enough to be seen, then runs the
+ * work. A second tap is ignored while the first is still running, so a double tap cannot send the
+ * same command twice even though the first one's promise has not settled yet.
+ */
+function useWorkingAction(): {
+  busy: string | null;
+  run: (key: string, work: () => void | Promise<void>) => Promise<void>;
+} {
+  const [busy, setBusy] = useState<string | null>(null);
+  const inFlight = useRef(false);
+  const run = useCallback(async (key: string, work: () => void | Promise<void>) => {
+    if (inFlight.current) {
+      return;
+    }
+    inFlight.current = true;
+    setBusy(key);
+    try {
+      // Draw the spinner first: the button the user pressed answers the tap before the screen
+      // changes underneath it. An asynchronous command simply runs inside this window.
+      await waitFor(WORK_FEEDBACK_FLOOR_MS);
+      await work();
+    } finally {
+      inFlight.current = false;
+      setBusy(null);
+    }
+  }, []);
+  return { busy, run };
+}
+
 function App() {
   return (
     <SafeAreaProvider>
@@ -332,6 +380,20 @@ function AppContent() {
       .replace(/\s*\(\s*(?:§|UC-|PD-|FR-|NOTIF-)[^)]*\)/g, '')
       .replace(/\s+/g, ' ')
       .trim();
+
+  /**
+   * The action in flight, if any. One at a time: a second tap is ignored while an action is still
+   * running, which is the same rule the buttons enforce by disabling themselves.
+   */
+  const working = useWorkingAction();
+
+  /** Give a button its work and the busy state that goes with it. */
+  const workingOn = (key: string, work: () => void) => ({
+    busy: working.busy === key,
+    onPress: () => {
+      working.run(key, work);
+    },
+  });
 
   /** Every action funnels through the command pipeline and surfaces the rejection. */
   const runPp = (label: string, outcome: { ok: boolean; rejection?: { message?: string } }) => {
@@ -899,6 +961,7 @@ function AppContent() {
         )}
         <AuthPrimaryButton
           title="Create account"
+          busy={apiBusy}
           onPress={() => void handleRegister()}
         />
         <View style={styles.authSwitch}>
@@ -1048,10 +1111,7 @@ function AppContent() {
             {loginError}
           </Text>
         )}
-        <AuthPrimaryButton
-          title="Log in"
-          onPress={() => void handleLogin()}
-        />
+        <AuthPrimaryButton title="Log in" busy={apiBusy} onPress={() => void handleLogin()} />
         <AuthLink
           title="Forgot password?"
           onPress={() => {
@@ -1709,6 +1769,7 @@ function AppContent() {
         )}
         <PrimaryButton
           title={`Send TZS ${amountText(transferAmount)}`}
+          busy={apiBusy}
           onPress={() => {
             if (!transferOtp.every(Boolean)) {
               setTransferOtpMessage('Enter the 6-digit code to continue.');
@@ -1923,6 +1984,7 @@ function AppContent() {
         )}
         <PrimaryButton
           title={`Add TZS ${amountText(depositAmount)}`}
+          busy={apiBusy}
           onPress={() => {
             if (!depositOtp.every(Boolean)) {
               setDepositOtpMessage('Enter the 6-digit code to continue.');
@@ -2074,6 +2136,7 @@ function AppContent() {
         )}
         <PrimaryButton
           title="Pay bill"
+          busy={apiBusy}
           onPress={() =>
             void submitWalletAction(
               token =>
@@ -2351,7 +2414,7 @@ function AppContent() {
         )}
         <PrimaryButton
           title="Create contract"
-          onPress={() => {
+          {...workingOn('create', () => {
             const amount = Number(escrowAmount.replace(/\D/g, ''));
             if (!escrowName.trim() || !escrowCounterparty.trim()) {
               setEngineMessage('Add the item and the seller before continuing.');
@@ -2393,7 +2456,7 @@ function AppContent() {
               );
               bump();
             }
-          }}
+          })}
         />
         <Text style={styles.ppFinePrint}>
           Creating the contract records your acceptance. The fee is shown before you pay anything,
@@ -2439,7 +2502,7 @@ function AppContent() {
         )}
         <PrimaryButton
           title="Freeze the money and open a dispute"
-          onPress={() => {
+          {...workingOn('dispute', () => {
             if (!activePp) {
               return;
             }
@@ -2459,7 +2522,7 @@ function AppContent() {
             ) {
               setScreen('escrow-active');
             }
-          }}
+          })}
         />
         <InfoBanner
           title="What happens next"
@@ -2535,7 +2598,7 @@ function AppContent() {
                 </Text>
                 <PrimaryButton
                   title="Accept this contract"
-                  onPress={() =>
+                  {...workingOn('accept', () =>
                     runPp(
                       'acceptance from the link',
                       engine.recordAcceptance({
@@ -2546,8 +2609,8 @@ function AppContent() {
                         language: 'en',
                         deviceOrSessionEvidence: 'device:shared-link',
                       }),
-                    )
-                  }
+                    ),
+                  )}
                 />
               </>
             )}
@@ -2560,18 +2623,18 @@ function AppContent() {
                 </Text>
                 <PrimaryButton
                   title="Mark as dispatched"
-                  onPress={() =>
+                  {...workingOn('dispatch', () =>
                     runPp(
                       'dispatch from the link',
                       engine.startFulfilment(
                         envelope(linked, sellerActor, 'seller dispatched from the link'),
                       ),
-                    )
-                  }
+                    ),
+                  )}
                 />
                 <SecondaryButton
                   title="I cannot fulfil this — refund the buyer"
-                  onPress={() => {
+                  {...workingOn('decline', () => {
                     const declined = runPp(
                       'decline from the link',
                       engine.sellerDeclines(
@@ -2583,7 +2646,7 @@ function AppContent() {
                     if (declined) {
                       completePayout(engine, linked.escrowId, runPp);
                     }
-                  }}
+                  })}
                 />
               </>
             )}
@@ -2603,7 +2666,7 @@ function AppContent() {
                 />
                 <PrimaryButton
                   title="Mark as delivered"
-                  onPress={() => {
+                  {...workingOn('deliver', () => {
                     const reference = courierRef.trim();
                     if (reference === '') {
                       setEngineMessage('Add the courier tracking reference first.');
@@ -2618,7 +2681,7 @@ function AppContent() {
                         reportedBy: 'INTEGRATED_SYSTEM',
                       }),
                     );
-                  }}
+                  })}
                 />
               </>
             )}
@@ -2900,7 +2963,11 @@ function AppContent() {
             {profileError}
           </Text>
         )}
-        <PrimaryButton title="Save changes" onPress={() => void handleUpdateProfile()} />
+        <PrimaryButton
+          title="Save changes"
+          busy={apiBusy}
+          onPress={() => void handleUpdateProfile()}
+        />
       </>,
       { onBack: goBack },
     );
@@ -3097,26 +3164,70 @@ function BrandMark() {
   );
 }
 
-function PrimaryButton({ title, onPress }: { title: string; onPress: () => void }) {
+/**
+ * A button that can show it is working.
+ *
+ * `busy` turns the pressed button into the progress indicator for the action it started: a spinner
+ * beside the unchanged label, no second press, and `accessibilityState` telling a screen reader the
+ * same thing the spinner tells everyone else. The label never changes, so the button the user pressed
+ * is the button they see working.
+ */
+function PrimaryButton({
+  title,
+  onPress,
+  busy = false,
+}: {
+  title: string;
+  onPress: () => void;
+  busy?: boolean;
+}) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={title}
+      accessibilityState={{ busy, disabled: busy }}
+      disabled={busy}
+      testID={busy ? 'working-button' : undefined}
       onPress={onPress}
-      style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
-      <Text style={styles.primaryButtonText}>{title}</Text>
+      style={({ pressed }) => [
+        styles.primaryButton,
+        busy && styles.buttonBusy,
+        pressed && !busy && styles.pressed,
+      ]}>
+      <View style={styles.buttonLabelRow}>
+        {busy && <ActivityIndicator size="small" color={colors.surface} />}
+        <Text style={styles.primaryButtonText}>{title}</Text>
+      </View>
     </Pressable>
   );
 }
 
-function SecondaryButton({ title, onPress }: { title: string; onPress: () => void }) {
+function SecondaryButton({
+  title,
+  onPress,
+  busy = false,
+}: {
+  title: string;
+  onPress: () => void;
+  busy?: boolean;
+}) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={title}
+      accessibilityState={{ busy, disabled: busy }}
+      disabled={busy}
+      testID={busy ? 'working-button' : undefined}
       onPress={onPress}
-      style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}>
-      <Text style={styles.secondaryButtonText}>{title}</Text>
+      style={({ pressed }) => [
+        styles.secondaryButton,
+        busy && styles.buttonBusy,
+        pressed && !busy && styles.pressed,
+      ]}>
+      <View style={styles.buttonLabelRow}>
+        {busy && <ActivityIndicator size="small" color={colors.blue} />}
+        <Text style={styles.secondaryButtonText}>{title}</Text>
+      </View>
     </Pressable>
   );
 }
@@ -3280,20 +3391,29 @@ function AuthField({
 function AuthPrimaryButton({
   title,
   onPress,
+  busy = false,
 }: {
   title: string;
   onPress: () => void;
+  busy?: boolean;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={title}
+      accessibilityState={{ busy, disabled: busy }}
+      disabled={busy}
+      testID={busy ? 'working-button' : undefined}
       onPress={onPress}
       style={({ pressed }) => [
         styles.authPrimaryButton,
-        pressed && styles.pressed,
+        busy && styles.buttonBusy,
+        pressed && !busy && styles.pressed,
       ]}>
-      <Text style={styles.authPrimaryButtonText}>{title}</Text>
+      <View style={styles.buttonLabelRow}>
+        {busy && <ActivityIndicator size="small" color={colors.surface} />}
+        <Text style={styles.authPrimaryButtonText}>{title}</Text>
+      </View>
     </Pressable>
   );
 }
@@ -4791,6 +4911,15 @@ function AgreementShare({
   onBack: () => void;
   onPreview: (token: string) => void;
 }) {
+  /** Creating and revoking a link are the sheet's own actions, so it keeps its own spinner state. */
+  const working = useWorkingAction();
+  const workingOn = (key: string, work: () => void) => ({
+    busy: working.busy === key,
+    onPress: () => {
+      working.run(key, work);
+    },
+  });
+  const revoking = working.busy === 'revoke';
   const { channel, ttlSeconds, scope, language, issued } = sheet;
   const note = sheet.note;
   const setNote = (value: string) => onPatch({ note: value });
@@ -4901,7 +5030,7 @@ function AgreementShare({
 
       <PrimaryButton
         title={issued === null ? 'Create link' : 'Create another link'}
-        onPress={issue}
+        {...workingOn('issue', issue)}
       />
 
       {note !== '' && (
@@ -4959,21 +5088,29 @@ function AgreementShare({
               <Pressable
               accessibilityRole="button"
               accessibilityLabel="Revoke this link"
-              onPress={() => {
-                const outcome = engine.revokeShareGrant({
-                  envelope: envelope(engine.get(payment.escrowId)!, buyerActor, 'revoke share'),
-                  grantId: issued.grant.grantId,
-                  deviceOrSessionEvidence: 'device:airlipa-app',
-                });
-                if (!outcome.ok) {
-                  setNote(outcome.rejection?.message ?? 'Could not revoke.');
-                  return;
-                }
-                setNote('Link revoked.');
-                onRefresh();
-              }}
+              accessibilityState={{ busy: revoking, disabled: revoking }}
+              disabled={revoking}
+              onPress={() =>
+                working.run('revoke', () => {
+                  const outcome = engine.revokeShareGrant({
+                    envelope: envelope(engine.get(payment.escrowId)!, buyerActor, 'revoke share'),
+                    grantId: issued.grant.grantId,
+                    deviceOrSessionEvidence: 'device:airlipa-app',
+                  });
+                  if (!outcome.ok) {
+                    setNote(outcome.rejection?.message ?? 'Could not revoke.');
+                    return;
+                  }
+                  setNote('Link revoked.');
+                  onRefresh();
+                })
+              }
               style={styles.ppRevoke}>
-              <Text style={styles.ppRevokeText}>REVOKE</Text>
+              {revoking ? (
+                <ActivityIndicator size="small" color={colors.clay} />
+              ) : (
+                <Text style={styles.ppRevokeText}>REVOKE</Text>
+              )}
             </Pressable>
             )}
           </View>
@@ -5019,31 +5156,47 @@ function PpAction({
   label,
   onPress,
   tone = 'primary',
+  busy = false,
 }: {
   label: string;
   onPress: () => void;
   tone?: 'primary' | 'ghost' | 'danger';
+  busy?: boolean;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityState={{ busy, disabled: busy }}
+      disabled={busy}
+      testID={busy ? 'working-button' : undefined}
       onPress={onPress}
       style={({ pressed }) => [
         styles.ppAction,
         tone === 'primary' && styles.ppActionPrimary,
         tone === 'ghost' && styles.ppActionGhost,
         tone === 'danger' && styles.ppActionDanger,
-        pressed && styles.pressed,
+        busy && styles.buttonBusy,
+        pressed && !busy && styles.pressed,
       ]}>
-      <Text
-        style={[
-          styles.ppActionText,
-          tone === 'primary' && styles.ppActionTextPrimary,
-          tone === 'danger' && styles.ppActionTextDanger,
-        ]}>
-        {label}
-      </Text>
+      <View style={styles.buttonLabelRow}>
+        {busy && (
+          <ActivityIndicator
+            size="small"
+            color={
+              tone === 'primary' ? colors.surface : tone === 'danger' ? colors.clay : colors.navy
+            }
+          />
+        )}
+        <Text
+          style={[
+            styles.ppActionText,
+            tone === 'primary' && styles.ppActionTextPrimary,
+            tone === 'danger' && styles.ppActionTextDanger,
+          ]}>
+          {label}
+        </Text>
+      </View>
     </Pressable>
   );
 }
@@ -5301,6 +5454,14 @@ function PpDetail({
   onPay: () => void;
   onShow: (id: string) => void;
 }) {
+  /** The hub's own actions — pay, release, withdraw — each get a spinner while they run. */
+  const working = useWorkingAction();
+  const workingOn = (key: string, work: () => void) => ({
+    busy: working.busy === key,
+    onPress: () => {
+      working.run(key, work);
+    },
+  });
   const seller = payment.seller.displayName;
   const item = payment.terms.orderSnapshot.items[0]?.label ?? 'Protected contract';
   const amount = payment.terms.requiredAmount;
@@ -5359,14 +5520,17 @@ function PpDetail({
               </Text>
             </View>
           </View>
-          <PrimaryButton title={`Pay TZS ${amount.toLocaleString('en-US')}`} onPress={onPay} />
+          <PrimaryButton
+            title={`Pay TZS ${amount.toLocaleString('en-US')}`}
+            {...workingOn('pay', onPay)}
+          />
         </>
       )}
       {payment.state === 'AWAITING_ACCEPTANCE' && (
         <>
           <PrimaryButton
             title={`Release TZS ${held.toLocaleString('en-US')} to ${seller}`}
-            onPress={() => {
+            {...workingOn('release', () => {
               // The release is the buyer's last act. Everything after it - the payout legs, the
               // provider's confirmations, the custody match, closing the agreement - is our side of
               // the flow, so it runs here instead of asking the buyer to press buttons that belong
@@ -5379,7 +5543,7 @@ function PpDetail({
               ) {
                 completePayout(engine, payment.escrowId, onAction);
               }
-            }}
+            })}
           />
           {!eligible.eligible && <Text style={styles.ppBlockedReason}>{eligible.reason}</Text>}
           <SecondaryButton title="Something is wrong — raise a dispute" onPress={onOpenDispute} />
@@ -5417,12 +5581,12 @@ function PpDetail({
           {payment.state === 'DISPUTE_FROZEN' && payment.dimensions.dispute !== 'DECIDED' && (
             <SecondaryButton
               title="Withdraw the dispute"
-              onPress={() =>
+              {...workingOn('withdraw', () =>
                 onAction(
                   'withdraw dispute',
                   engine.withdrawDispute(envelope(refresh(), buyerActor, 'resolved with seller')),
-                )
-              }
+                ),
+              )}
             />
           )}
         </View>
@@ -6056,6 +6220,15 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 21,
     marginBottom: 10,
+  },
+  buttonLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  buttonBusy: {
+    opacity: 0.75,
   },
   primaryButton: {
     minHeight: 48,

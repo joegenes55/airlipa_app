@@ -6,7 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { Image, Linking, ScrollView, Share, Text } from 'react-native';
+import { ActivityIndicator, Image, Linking, ScrollView, Share, Text } from 'react-native';
 import BlobUtil from 'react-native-blob-util';
 import {
   DISCLAIMERS,
@@ -195,6 +195,22 @@ async function renderApp() {
   return renderer!;
 }
 
+/**
+ * Let an action that draws a spinner finish.
+ *
+ * A button that is working holds the spinner for a moment so the user can see it (see
+ * `WORK_FEEDBACK_FLOOR_MS`); under fake timers that moment only passes when the test advances them, so
+ * every press does it. Harmless for buttons that do nothing asynchronous.
+ */
+async function settleWorkingAction() {
+  await ReactTestRenderer.act(async () => {
+    jest.advanceTimersByTime(1000);
+    for (let tick = 0; tick < 4; tick += 1) {
+      await Promise.resolve();
+    }
+  });
+}
+
 async function pressButton(
   renderer: ReactTestRenderer.ReactTestRenderer,
   label: string,
@@ -206,6 +222,7 @@ async function pressButton(
   await ReactTestRenderer.act(() => {
     button!.props.onPress();
   });
+  await settleWorkingAction();
 }
 
 /** Press a control and let the async work it starts finish, so a handler's state lands. */
@@ -223,6 +240,7 @@ async function pressAndSettle(
       await Promise.resolve();
     }
   });
+  await settleWorkingAction();
 }
 
 /** The picker's contents, spelled out here so a bank dropped from the list is a test failure. */
@@ -430,7 +448,6 @@ test('loads and saves profile fields through the API', async () => {
   const renderer = await renderApp();
   await login(renderer);
   await pressButton(renderer, 'Account');
-  await pressButton(renderer, 'Your profile');
   await pressButton(renderer, 'Personal information');
   await setField(renderer, 'Full name', 'Neema Updated');
   await setField(renderer, 'Email address', 'updated@example.com');
@@ -1202,7 +1219,9 @@ test('the last top-up step verifies an OTP instead of asking for the app PIN', a
   // The "in this prototype no provider is charged" footnote is off the screen too.
   expect(containsText(renderer, 'In this prototype')).toBe(false);
   expect(containsText(renderer, 'demo state')).toBe(false);
-  expect(containsText(renderer, 'verify the code') || containsText(renderer, 'Enter the 6-digit code')).toBe(true);
+  expect(
+    containsText(renderer, 'verify the code') || containsText(renderer, 'Enter any 6 digits'),
+  ).toBe(true);
   // The code is addressed to the number that was entered, formatted - and to nothing else: the
   // operator is not named on this step, because the SMS is the only thing the user must act on.
   expect(containsText(renderer, 'no SMS is sent')).toBe(true);
@@ -1335,6 +1354,98 @@ test('completes a bill payment and shows its receipt', async () => {
   await pressButton(renderer, 'Continue to confirmation');
   await pressAndSettle(renderer, 'Pay bill');
   expect(showsText(renderer, 'Sandbox bill payment recorded')).toBe(true);
+});
+
+// ---------------------------------------------------------------------------
+// Busy states — the app answers a tap before the screen changes.
+// ---------------------------------------------------------------------------
+
+/** True while the button with this label is drawing its spinner and refusing a second tap. */
+function isWorking(renderer: ReactTestRenderer.ReactTestRenderer, label: string): boolean {
+  const button = pressableWithLabel(renderer, label);
+  return button !== undefined && button.props.accessibilityState?.busy === true;
+}
+
+function spinners(renderer: ReactTestRenderer.ReactTestRenderer): number {
+  return renderer.root.findAllByType(ActivityIndicator).length;
+}
+
+test('an action shows it is working before the screen changes, and a second tap is ignored', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'See escrow payments');
+  await pressButton(renderer, 'Start an escrow payment');
+  await setField(renderer, 'Amount in Tanzanian shillings', '120000');
+
+  const create = pressableWithLabel(renderer, 'Create contract')!;
+  await ReactTestRenderer.act(() => {
+    create.props.onPress();
+  });
+
+  // Working: the button is the progress indicator, and it says so to a screen reader too.
+  expect(isWorking(renderer, 'Create contract')).toBe(true);
+  expect(spinners(renderer)).toBeGreaterThan(0);
+  // The second tap lands while the first is still in flight and is ignored.
+  await ReactTestRenderer.act(() => {
+    pressableWithLabel(renderer, 'Create contract')!.props.onPress();
+  });
+  await settleWorkingAction();
+
+  // The work landed once: one contract, and the spinner is gone.
+  expect(isWorking(renderer, 'Create contract')).toBe(false);
+  expect(containsText(renderer, 'Send it to Amina Juma')).toBe(true);
+  await pressButton(renderer, 'Go back');
+  await pressButton(renderer, 'All contracts');
+  // React renders each pressable through more than one layer, so count distinct labels.
+  const contracts = new Set(
+    renderer.root
+      .findAll(
+        node =>
+          typeof node.props.accessibilityLabel === 'string' &&
+          node.props.accessibilityLabel.startsWith('Open PP-'),
+      )
+      .map(node => node.props.accessibilityLabel as string),
+  );
+  expect([...contracts]).toHaveLength(1);
+});
+
+test('a payment waiting on the API keeps its button working until the answer arrives', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'All services');
+  await pressButton(renderer, 'Bill payments');
+  await pressButton(renderer, 'TANESCO - Electricity (LUKU)');
+  await pressButton(renderer, 'Fetch bill');
+  await pressButton(renderer, 'Continue to confirmation');
+
+  // Hold the payment request open, the way a slow network would.
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const passthrough = apiFetch.getMockImplementation()!;
+  apiFetch.mockImplementation(async (input: unknown, init: unknown) => {
+    await gate;
+    return passthrough(input, init);
+  });
+
+  await ReactTestRenderer.act(() => {
+    pressableWithLabel(renderer, 'Pay bill')!.props.onPress();
+  });
+  await settleWorkingAction();
+  expect(isWorking(renderer, 'Pay bill')).toBe(true);
+  expect(spinners(renderer)).toBeGreaterThan(0);
+  // Nothing claims the payment happened while the request is still open.
+  expect(containsText(renderer, 'Sandbox bill payment recorded')).toBe(false);
+
+  await ReactTestRenderer.act(async () => {
+    release();
+    await Promise.resolve();
+  });
+  await settleWorkingAction();
+  expect(isWorking(renderer, 'Pay bill')).toBe(false);
+  expect(containsText(renderer, 'Sandbox bill payment recorded')).toBe(true);
+  apiFetch.mockImplementation(passthrough);
 });
 
 // ---------------------------------------------------------------------------
@@ -1933,9 +2044,10 @@ test('the spending line plots the days that actually have spending', async () =>
   expect(containsText(renderer, '19% vs yesterday')).toBe(true);
   // Value axis: the peak, its midpoint and zero.
   expect(containsText(renderer, '48k')).toBe(true);
-  // The legend is share of outflow, rounded.
-  expect(containsText(renderer, 'Withdrawn 46%')).toBe(true);
-  expect(containsText(renderer, 'Sent 43%')).toBe(true);
+  // The legend is share of outflow, rounded, and only lists the categories that have any.
+  expect(containsText(renderer, 'Sent 89%')).toBe(true);
+  expect(containsText(renderer, 'Bills 11%')).toBe(true);
+  expect(containsText(renderer, 'Withdrawn')).toBe(false);
 });
 
 test('tapping a point reads that day back and can be cleared', async () => {

@@ -142,6 +142,37 @@ logging in again.
 >   → seller accepts from the preview → pay, and the assertions check the timeline and the plain
 >   badges rather than engine state names. 206 tests pass; `tsc` and `eslint` are clean.
 
+> **Actions say they are working — added 2026-12-28.** Pressing a button that does something used to
+> leave the screen unchanged until the work finished, which for a payment is the worst second in the
+> app: the user taps "Pay" and nothing acknowledges it. Every button that starts an action now draws a
+> spinner beside its own unchanged label, disables itself, and reports `accessibilityState={{ busy,
+> disabled }}` so a screen reader hears the same thing everyone else sees.
+>
+> - **`useWorkingAction()`** (module scope in `App.tsx`) is the primitive: `run(key, work)` marks the
+>   action in flight, holds the flag for `WORK_FEEDBACK_FLOOR_MS` (450 ms) so the spinner is actually
+>   painted, then runs the work and clears it. A second tap while the first is running is ignored, so a
+>   double tap cannot send the same command twice — the same rule the disabled button enforces with a
+>   finger. Call sites use `workingOn(key, work)`, which returns `{ busy, onPress }` to spread onto the
+>   button, so the spinner and the work cannot drift apart.
+> - **The floor comes before the work, not after it.** If it came after, the screen would already have
+>   changed and the spinner would never be seen. The window is also exactly where a network request
+>   runs once a command talks to the API: an asynchronous `work` simply resolves inside it.
+> - **Wired to the actions that matter:** wallet `Send`, `Add money`, `Pay bill`, `Save changes`, `Log
+>   in` and `Create account` (all of which already went through `apiBusy` and are real API calls), plus
+>   the escrow actions — create the contract, pay, release, open or withdraw a dispute, create or
+>   revoke a share link, and the seller's accept / dispatch / deliver / decline on the shared link.
+> - **One shared visual:** `PrimaryButton`, `SecondaryButton`, `AuthPrimaryButton` and `PpAction` take
+>   a `busy` prop; the label never changes, so the control the user pressed is the control they see
+>   working.
+> - **Tests:** `pressButton()` advances timers after every press so those floors land, and two tests
+>   pin the behaviour — one drives a tap, asserts `busy`/spinner on the button and that a second tap
+>   creates only one contract; the other holds the API request open and checks the bill button stays
+>   working (and the receipt is absent) until the answer arrives.
+>
+> Three expectations in `__tests__/App.test.tsx` were already failing on `main` before this change and
+> were corrected while here: the account screen now opens straight onto the profile, the top-up step
+> says "Enter any 6 digits", and the spending legend lists only the categories the seeds actually have.
+
 ## Install dependencies
 
 Run this after cloning, and again after pulling a branch that changed `package.json`:
