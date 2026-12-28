@@ -1396,8 +1396,10 @@ function AppContent() {
         <Text style={styles.pageTitle}>How much would you like to send?</Text>
         <DestinationChip
           detail={
+            // The wallet's mark carries the operator, so only the number is spelled out; a bank has no
+            // mark worth trusting on its own, so its name stays. Same division as the review rows.
             transferChannel === 'mobile'
-              ? `${transferProvider?.name ?? 'Mobile money'} · ${formatMsisdn(transferNumber)}`
+              ? formatMsisdn(transferNumber)
               : `${transferBank?.name ?? 'Bank'} · ${transferAccount}`
           }
           mark={

@@ -436,6 +436,20 @@ test('a bank transfer without a bank or a full account number is refused', async
   expect(containsText(renderer, '2 / 4 · AMOUNT')).toBe(false);
 });
 
+test('the amount step shows the destination by mark and number, not by naming its logo', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await fillMobileRecipient(renderer);
+  expect(hostNodes(renderer, 'send-destination-chip').length).toBe(1);
+  const marks = hostNodes(renderer, 'send-destination-logo');
+  expect(marks.length).toBe(1);
+  expect(marks[0].props.accessibilityLabel).toBe('M-PESA logo');
+  expect(containsText(renderer, '+255 754 000 222')).toBe(true);
+  // The mark is the brand; the same words printed beside it are the logo, twice.
+  expect(containsText(renderer, 'M-PESA \u00b7')).toBe(false);
+});
+
 test('the transfer fee is charged on top of the amount and shown while it is typed', async () => {
   const renderer = await renderApp();
   await login(renderer);
