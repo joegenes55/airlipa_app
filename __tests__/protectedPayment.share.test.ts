@@ -559,6 +559,56 @@ test('an unknown token is indistinguishable from an expired one', () => {
   expect(unknown.view).toBeUndefined();
 });
 
+/**
+ * The counterparty link (2026-12-28). The seller's side of an agreement is reached through the link
+ * they are sent, so the grant decides which of their own actions the page offers — and a read-only or
+ * accept-only link offers none of the delivery ones.
+ */
+test('a fulfilment link offers the seller their own steps, and a narrower link does not', () => {
+  const { engine, id } = fundedEngine();
+  const payment = engine.get(id)!;
+
+  const fulfil = engine.shareAgreement({
+    envelope: envelope(payment, buyerActor, 'seller needs to dispatch'),
+    channel: 'WHATSAPP',
+    scope: 'VIEW_AND_FULFIL',
+    deviceOrSessionEvidence: 'device:buyer',
+  });
+  const opened = engine.openSharedAgreement(fulfil.grant!.token);
+  expect(opened.status).toBe('ACTIVE');
+  // The issuer is the buyer, so the link opens as the seller.
+  expect(opened.view?.counterpartyParty).toBe('SELLER');
+  expect(opened.view?.canFulfil).toBe(true);
+  // Accepting is over: both sides signed before funding.
+  expect(opened.view?.canAccept).toBe(false);
+
+  const readOnly = engine.shareAgreement({
+    envelope: envelope(engine.get(id)!, buyerActor, 'read only copy'),
+    channel: 'SMS',
+    scope: 'VIEW_TERMS',
+    deviceOrSessionEvidence: 'device:buyer',
+  });
+  const readOnlyView = engine.openSharedAgreement(readOnly.grant!.token).view;
+  expect(readOnlyView?.canFulfil).toBe(false);
+  expect(readOnlyView?.canDispute).toBe(false);
+});
+
+test('a fulfilment link is the seller side only', () => {
+  const engine = new ProtectedPaymentEngine();
+  const draft = createPilotDraft(engine);
+  // The seller issues this one, so the link opens as the buyer and offers no seller steps.
+  const shared = engine.shareAgreement({
+    envelope: envelope(draft, sellerActor, 'buyer should accept'),
+    channel: 'QR',
+    scope: 'VIEW_AND_FULFIL',
+    deviceOrSessionEvidence: 'device:seller',
+  });
+  const view = engine.openSharedAgreement(shared.grant!.token).view;
+  expect(view?.counterpartyParty).toBe('BUYER');
+  expect(view?.canAccept).toBe(true);
+  expect(view?.canFulfil).toBe(false);
+});
+
 test('the recipient projection leaks no party ids, account refs, institution or balances', () => {
   const { engine, id } = fundedEngine();
   const payment = engine.get(id)!;

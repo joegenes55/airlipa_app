@@ -450,8 +450,20 @@ export type DisputeCase = {
  */
 export type ShareChannel = 'QR' | 'WHATSAPP' | 'SMS' | 'LINK';
 
-/** Least-privilege scopes. Nothing here can move money or change state. */
-export type ShareScope = 'VIEW_TERMS' | 'VIEW_AND_ACCEPT' | 'VIEW_AND_DISPUTE';
+/**
+ * Least-privilege scopes. Nothing here can move money or change state.
+ *
+ * `VIEW_AND_FULFIL` is the seller's side of an agreement and was added for the 2026-12-28 change
+ * that took counterparty actions off the buyer's app: the seller opens the link they were sent and
+ * accepts the terms, marks dispatch, adds courier details or declines from there. Every one of
+ * those is still a normal engine command issued by the bound seller — the grant only decides which
+ * buttons the recipient's screen offers, never what the state machine allows.
+ */
+export type ShareScope =
+  | 'VIEW_TERMS'
+  | 'VIEW_AND_ACCEPT'
+  | 'VIEW_AND_FULFIL'
+  | 'VIEW_AND_DISPUTE';
 
 export type ShareGrant = {
   grantId: string;

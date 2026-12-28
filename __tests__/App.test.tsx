@@ -1341,7 +1341,38 @@ test('completes a bill payment and shows its receipt', async () => {
 // Protected Payment (escrow) integration — drives the real engine through the UI.
 // ---------------------------------------------------------------------------
 
-/** Drives the real engine from the UI to a funded agreement and stops on the detail screen. */
+/**
+ * The counterparty's side of an agreement lives on the link they are sent, so the tests drive the
+ * seller the way the product does: open the share sheet, create the link, then act from the preview
+ * the recipient would see. Nothing here presses a button on somebody else's behalf.
+ */
+async function actFromSharedLink(
+  renderer: ReactTestRenderer.ReactTestRenderer,
+  openShareLabel: string,
+  actions: Array<string | { field: string; value: string }>,
+) {
+  await pressButton(renderer, openShareLabel);
+  await pressButton(renderer, 'Create link');
+  await pressButton(renderer, 'Preview what they see');
+  for (const action of actions) {
+    if (typeof action === 'string') {
+      await pressButton(renderer, action);
+    } else {
+      await setField(renderer, action.field, action.value);
+    }
+  }
+  // Back out of the recipient preview, then out of the share sheet.
+  await pressButton(renderer, 'Go back');
+  await pressButton(renderer, 'Go back');
+}
+
+/**
+ * Drives the real engine from the UI to a funded contract and stops on its timeline.
+ *
+ * Three of the steps are the buyer's own: describe the deal (which is also their signature), send the
+ * link, then pay. The seller's acceptance arrives through that link, so it is never a button on the
+ * buyer's screen.
+ */
 async function openFundedDetail(
   renderer: ReactTestRenderer.ReactTestRenderer,
   amount = '120000',
@@ -1350,9 +1381,13 @@ async function openFundedDetail(
   await pressButton(renderer, 'See escrow payments');
   await pressButton(renderer, 'Start an escrow payment');
   await setField(renderer, 'Amount in Tanzanian shillings', amount);
-  await pressButton(renderer, 'Review terms and fees');
-  await pressButton(renderer, 'Accept terms as buyer');
-  await pressButton(renderer, 'Seller accepts too (demo)');
+  await pressButton(renderer, 'Create contract');
+  // Creating the contract already lands on the share sheet, so the seller's side starts there.
+  await pressButton(renderer, 'Create link');
+  await pressButton(renderer, 'Preview what they see');
+  await pressButton(renderer, 'Accept this contract');
+  await pressButton(renderer, 'Go back');
+  await pressButton(renderer, 'Go back');
   await pressButton(renderer, `Pay TZS ${Number(amount).toLocaleString('en-US')}`);
 }
 
@@ -1382,7 +1417,7 @@ async function login(
   await submitCredentials(renderer);
 }
 
-test('walks a protected payment from draft to funded through the UI', async () => {
+test('walks a contract from creation to funded escrow in three of the buyer’s steps', async () => {
   const renderer = await renderApp();
   await login(renderer);
 
@@ -1390,55 +1425,148 @@ test('walks a protected payment from draft to funded through the UI', async () =
   await pressButton(renderer, 'Start an escrow payment');
 
   await setField(renderer, 'Amount in Tanzanian shillings', '250000');
-  await pressButton(renderer, 'Review terms and fees');
+  await pressButton(renderer, 'Create contract');
 
-  // Terms and pre-disclosed fees are shown before acceptance (§6.7).
-  expect(showsText(renderer, 'Check the terms before you accept')).toBe(true);
-  expect(showsText(renderer, 'Seller receives')).toBe(true);
+  // Creating the contract is the buyer's signature, so the next screen is the way to send it — not a
+  // second screen re-reading terms the buyer just wrote.
+  expect(containsText(renderer, 'Send it to Amina Juma')).toBe(true);
+  expect(hasButton(renderer, 'Accept these terms')).toBe(false);
 
-  await pressButton(renderer, 'Accept terms as buyer');
-  await pressButton(renderer, 'Seller accepts too (demo)');
-  expect(showsText(renderer, 'Pay through the licensed partner')).toBe(true);
+  // The seller accepts from the link the buyer sends them, and sees the same timeline.
+  await pressButton(renderer, 'Create link');
+  await pressButton(renderer, 'Preview what they see');
+  expect(containsText(renderer, 'you are the seller on this contract')).toBe(true);
+  expect(containsText(renderer, 'Contract created')).toBe(true);
+  expect(containsText(renderer, 'Money in escrow')).toBe(true);
+  await pressButton(renderer, 'Accept this contract');
+  expect(containsText(renderer, 'Waiting for your payment')).toBe(true);
+  await pressButton(renderer, 'Go back');
+  await pressButton(renderer, 'Go back');
 
+  // Fees are disclosed before the money moves (§6.7).
+  expect(containsText(renderer, 'Amina Juma receives')).toBe(true);
+  expect(hasButton(renderer, 'Pay TZS 250,000')).toBe(true);
   await pressButton(renderer, 'Pay TZS 250,000');
-  // The aggregate advanced to FUNDED_PROTECTED and the rail reports the stage.
-  expect(showsText(renderer, 'PROTECTED')).toBe(true);
-  expect(showsText(renderer, 'CONFIRMED')).toBe(true);
-  // §6.5: money is protected, never described as received by the seller.
-  expect(
-    showsText(renderer, 'TZS 250,000 is protected. Release it only when you confirm delivery.'),
-  ).toBe(true);
+
+  // One tap funds it and the timeline moves on.
+  expect(showsText(renderer, 'MONEY IN ESCROW')).toBe(true);
+  expect(containsText(renderer, 'TZS 250,000 held for you')).toBe(true);
+  expect(containsText(renderer, 'Waiting for Amina Juma to dispatch')).toBe(true);
+  // Nothing on this screen is a job for the seller or for our operations team.
+  expect(hasButton(renderer, 'Record verified delivery evidence')).toBe(false);
+  expect(hasButton(renderer, 'Settle and close the agreement')).toBe(false);
 });
 
-test('protects value, disputes it and records the freeze in the ledger', async () => {
+test('the seller dispatches and marks delivery from the link, and the buyer is told when it is their turn', async () => {
+  const renderer = await renderApp();
+  await openFundedDetail(renderer, '120000');
+
+  // Funded: the buyer's own screen waits, and says who it is waiting for.
+  expect(containsText(renderer, 'Waiting for Amina Juma to dispatch')).toBe(true);
+  expect(selectedDockAction(renderer)).toBe('Escrow');
+
+  // The seller marks dispatch and delivery from the same link.
+  await pressButton(renderer, 'Send the contract link');
+  await pressButton(renderer, 'Create link');
+  await pressButton(renderer, 'Preview what they see');
+  await pressButton(renderer, 'Mark as dispatched');
+  expect(containsText(renderer, 'Courier tracking reference')).toBe(true);
+  await setField(renderer, 'Courier tracking reference', '88213');
+  await pressButton(renderer, 'Mark as delivered');
+  await pressButton(renderer, 'Go back');
+  await pressButton(renderer, 'Go back');
+
+  // Delivery is verified, so the release is the buyer's decision again.
+  expect(showsText(renderer, 'YOUR DECISION')).toBe(true);
+  expect(containsText(renderer, 'Delivery recorded')).toBe(true);
+  expect(hasButton(renderer, 'Release TZS 120,000 to Amina Juma')).toBe(true);
+});
+
+test('releasing the money settles the contract without ops buttons', async () => {
+  const renderer = await renderApp();
+  await openFundedDetail(renderer, '120000');
+  await actFromSharedLink(renderer, 'Send the contract link', [
+    'Mark as dispatched',
+    { field: 'Courier tracking reference', value: '88213' },
+    'Mark as delivered',
+  ]);
+
+  await pressButton(renderer, 'Release TZS 120,000 to Amina Juma');
+
+  // The payout is the other side of the flow, so it completes on its own: no "certify", no "settle".
+  expect(showsText(renderer, 'COMPLETED')).toBe(true);
+  expect(containsText(renderer, 'Money released to the seller')).toBe(true);
+  expect(containsText(renderer, 'TZS 112,800 sent to Amina Juma')).toBe(true);
+  expect(containsText(renderer, 'Complete')).toBe(true);
+  expect(hasButton(renderer, 'Settle and close the agreement')).toBe(false);
+  expect(hasButton(renderer, 'Send payout instructions to the provider')).toBe(false);
+});
+
+test('the seller declining refunds the buyer and closes the agreement', async () => {
+  const renderer = await renderApp();
+  await openFundedDetail(renderer, '120000');
+  await actFromSharedLink(renderer, 'Send the contract link', [
+    'I cannot fulfil this — refund the buyer',
+  ]);
+
+  // The refund is a committed outcome like any release, so it is paid out and closed without asking
+  // anyone to press "provider confirms" or "settle".
+  expect(showsText(renderer, 'COMPLETED')).toBe(true);
+  expect(containsText(renderer, 'Money back to you')).toBe(true);
+  expect(containsText(renderer, 'TZS 120,000 refunded to you')).toBe(true);
+  expect(hasButton(renderer, 'Return the late payment on the original route')).toBe(false);
+});
+
+test('a dispute freezes the money and shows the case instead of a ledger', async () => {
   const renderer = await renderApp();
   await login(renderer);
   await pressButton(renderer, 'See escrow payments');
   await pressButton(renderer, 'Start an escrow payment');
   await setField(renderer, 'Amount in Tanzanian shillings', '120000');
-  await pressButton(renderer, 'Review terms and fees');
-  await pressButton(renderer, 'Accept terms as buyer');
-  await pressButton(renderer, 'Seller accepts too (demo)');
+  await pressButton(renderer, 'Create contract');
+  await pressButton(renderer, 'Create link');
+  await pressButton(renderer, 'Preview what they see');
+  await pressButton(renderer, 'Accept this contract');
+  await pressButton(renderer, 'Go back');
+  await pressButton(renderer, 'Go back');
   await pressButton(renderer, 'Pay TZS 120,000');
-  await pressButton(renderer, 'Seller has started fulfilment');
-  await pressButton(renderer, 'Record verified delivery evidence');
-  expect(showsText(renderer, 'CONFIRM')).toBe(true);
+  await actFromSharedLink(renderer, 'Send the contract link', [
+    'Mark as dispatched',
+    { field: 'Courier tracking reference', value: '88213' },
+    'Mark as delivered',
+  ]);
+  expect(showsText(renderer, 'YOUR DECISION')).toBe(true);
+
   await pressButton(renderer, 'Something is wrong — raise a dispute');
   await pressButton(renderer, 'Freeze the money and open a dispute');
 
-  // The freeze is a real ledger entry, not just a badge.
-  expect(showsText(renderer, 'DISPUTED')).toBe(true);
+  // The freeze is a real engine state and the case is what the buyer sees.
+  expect(showsText(renderer, 'DISPUTE OPEN')).toBe(true);
   expect(containsText(renderer, 'DSP-')).toBe(true);
   expect(containsText(renderer, ' frozen')).toBe(true);
   expect(containsText(renderer, '120,000')).toBe(true);
-  await pressButton(renderer, 'Open ledger and audit trail');
-  expect(showsText(renderer, 'DISPUTE_FREEZE')).toBe(true);
-  // The audit trail carries the exact aggregate state names from §6.3.3.
-  expect(containsText(renderer, 'DISPUTE_FROZEN')).toBe(true);
-  expect(containsText(renderer, 'AWAITING_ACCEPTANCE')).toBe(true);
-  // Funding and freeze journals both exist, and the ledger stays balanced.
-  expect(showsText(renderer, 'FUNDING_CONFIRMED')).toBe(true);
-  expect(containsText(renderer, '2500')).toBe(true);
+  // Analysis is not a customer button, and the ledger is not a customer screen.
+  expect(hasButton(renderer, 'Assign an independent analyst')).toBe(false);
+  expect(hasButton(renderer, 'Open ledger and audit trail')).toBe(false);
+  expect(containsText(renderer, 'Double-entry journals')).toBe(false);
+});
+
+test('the escrow screens carry no demo labels and no operator controls', async () => {
+  const renderer = await renderApp();
+  await openFundedDetail(renderer, '120000');
+
+  // Nothing on the buyer's side is labelled as a demonstration or as somebody else's job.
+  const demoWording = renderedTextsOutsideDock(renderer).filter(text =>
+    /\(demo\)|simulate|seller view|assign an independent analyst|payout instructions|custody statement/i.test(
+      text,
+    ),
+  );
+  expect(demoWording).toEqual([]);
+  // The ledger screen is gone from the product, not merely hidden behind a button.
+  expect(hasButton(renderer, 'Open ledger and audit trail')).toBe(false);
+  expect(containsText(renderer, 'Where every shilling came from')).toBe(false);
+  // So is the legal footer that told the customer this was pre-approval.
+  expect(containsText(renderer, 'pending final regulatory approval')).toBe(false);
 });
 
 test('surfaces a rejection instead of silently ignoring an illegal transition', async () => {
@@ -1447,7 +1575,7 @@ test('surfaces a rejection instead of silently ignoring an illegal transition', 
   await pressButton(renderer, 'See escrow payments');
   await pressButton(renderer, 'Start an escrow payment');
   await setField(renderer, 'Amount in Tanzanian shillings', '999');
-  await pressButton(renderer, 'Review terms and fees');
+  await pressButton(renderer, 'Create contract');
   // Below the demo floor: the form refuses and explains, without creating an agreement.
   expect(showsText(renderer, 'Enter a whole amount of TZS 1,000 or more.')).toBe(true);
 });
@@ -1484,10 +1612,10 @@ test('"escrow" is allowed in app navigation but still refused in payloads that l
 test('the share screen renders a real QR image for the agreement link', async () => {
   const renderer = await renderApp();
   await openFundedDetail(renderer);
-  await pressButton(renderer, 'Share this agreement');
-  expect(showsText(renderer, 'Send the agreement, not a promise')).toBe(true);
+  await pressButton(renderer, 'Send the contract link');
+  expect(containsText(renderer, 'Send it to Amina Juma')).toBe(true);
 
-  await pressButton(renderer, 'Create share link');
+  await pressButton(renderer, 'Create link');
   const qrImages = renderer.root
     .findAllByType(Image)
     .filter(node => String(node.props.source?.uri ?? '').startsWith('data:image/png;base64,'));
@@ -1502,42 +1630,38 @@ test('the WhatsApp channel previews the approved template and opens the deep lin
     .mockResolvedValue(undefined) as jest.MockedFunction<typeof Linking.openURL>;
   const renderer = await renderApp();
   await openFundedDetail(renderer);
-  await pressButton(renderer, 'Share this agreement');
+  await pressButton(renderer, 'Send the contract link');
   await pressButton(renderer, 'Share by WhatsApp');
-  await setField(renderer, 'Recipient number (optional)', '0713004551');
-  await pressButton(renderer, 'Create share link');
+  await pressButton(renderer, 'Create link');
 
-  expect(containsText(renderer, 'PP-SHARE-001/en')).toBe(true);
   expect(containsText(renderer, 'Review the terms: https://airlipa.app/s/')).toBe(true);
-  // No surname, no ids, no account reference.
-  expect(containsText(renderer, 'Juma')).toBe(false);
-  expect(containsText(renderer, 'DST-')).toBe(false);
 
   await pressButton(renderer, 'Open WhatsApp');
   expect(openURL).toHaveBeenCalledTimes(1);
   const launched = openURL.mock.calls[0][0];
-  expect(launched.startsWith('whatsapp://send?phone=255713004551&text=')).toBe(true);
+  // No recipient field on the sheet: the contact is chosen inside WhatsApp itself.
+  expect(launched.startsWith('whatsapp://send?text=')).toBe(true);
+  // The payload carries no surname, no ids and no account reference.
+  const payload = decodeURIComponent(launched);
+  expect(payload).not.toContain('Juma');
+  expect(payload).not.toContain('DST-');
   openURL.mockRestore();
 });
 
-test('the SMS channel reports segment sizing and never embeds the number in the text', async () => {
+test('the SMS channel drafts one message and never embeds a recipient number', async () => {
   const openURL = jest
     .spyOn(Linking, 'openURL')
     .mockResolvedValue(undefined) as jest.MockedFunction<typeof Linking.openURL>;
   const renderer = await renderApp();
   await openFundedDetail(renderer);
-  await pressButton(renderer, 'Share this agreement');
+  await pressButton(renderer, 'Send the contract link');
   await pressButton(renderer, 'Share by SMS');
-  await setField(renderer, 'Recipient number (optional)', '0713004551');
-  await pressButton(renderer, 'Create share link');
+  await pressButton(renderer, 'Create link');
 
-  // One billed segment, and the size is shown so the operator can see the constraint.
-  expect(containsText(renderer, '1 segment')).toBe(true);
-  expect(containsText(renderer, 'GSM-7')).toBe(true);
   await pressButton(renderer, 'Open SMS');
   const launched = openURL.mock.calls[0][0];
-  expect(launched.startsWith('sms:255713004551?body=')).toBe(true);
-  // The body must not carry the recipient's own number.
+  expect(launched.startsWith('sms:?body=')).toBe(true);
+  // Nothing about the recipient is on the record, so nothing of theirs can leak into the body.
   expect(decodeURIComponent(launched.split('body=')[1])).not.toContain('255713004551');
   openURL.mockRestore();
 });
@@ -1545,15 +1669,17 @@ test('the SMS channel reports segment sizing and never embeds the number in the 
 test('a revoked link stops resolving in the recipient preview', async () => {
   const renderer = await renderApp();
   await openFundedDetail(renderer);
-  await pressButton(renderer, 'Share this agreement');
-  await pressButton(renderer, 'Create share link');
+  await pressButton(renderer, 'Send the contract link');
+  await pressButton(renderer, 'Create link');
   await pressButton(renderer, 'Preview what they see');
-  expect(containsText(renderer, 'Protected payment PP-')).toBe(true);
-  // A viewer sees the live state, not whatever state the link was created in.
-  expect(containsText(renderer, 'sha256')).toBe(true);
+  // A viewer sees the live state of the contract, timeline included - not a snapshot of the moment
+  // the link was created.
+  expect(containsText(renderer, 'Contract created')).toBe(true);
+  expect(containsText(renderer, 'Money in escrow')).toBe(true);
 
-  await pressButton(renderer, 'Back to sharing');
-  await pressButton(renderer, 'Revoke QR link');
+  await pressButton(renderer, 'Go back');
+  await pressButton(renderer, 'Revoke this link');
+  expect(containsText(renderer, 'Link revoked')).toBe(true);
   await pressButton(renderer, 'Preview what they see');
   expect(containsText(renderer, 'withdrawn by the person who sent it')).toBe(true);
 });
@@ -1561,10 +1687,13 @@ test('a revoked link stops resolving in the recipient preview', async () => {
 test('share rate limiting surfaces the rejection instead of failing silently', async () => {
   const renderer = await renderApp();
   await openFundedDetail(renderer);
-  await pressButton(renderer, 'Share this agreement');
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    await pressButton(renderer, 'Create share link');
-    await pressButton(renderer, 'Create share link');
+  await pressButton(renderer, 'Send the contract link');
+  await pressButton(renderer, 'Create link');
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    if (containsText(renderer, 'agreement shares per')) {
+      break;
+    }
+    await pressButton(renderer, 'Create another link');
   }
   expect(containsText(renderer, 'agreement shares per')).toBe(true);
 });
@@ -1572,8 +1701,8 @@ test('share rate limiting surfaces the rejection instead of failing silently', a
 test('shared screens carry no commercial escrow wording', async () => {
   const renderer = await renderApp();
   await openFundedDetail(renderer);
-  await pressButton(renderer, 'Share this agreement');
-  await pressButton(renderer, 'Create share link');
+  await pressButton(renderer, 'Send the contract link');
+  await pressButton(renderer, 'Create link');
   // The dock's own "Escrow" chip is in-app navigation and is allowed to say it (2026-12-25). What
   // this test protects is the recipient-facing surface - the link, the QR caption, the WhatsApp and
   // SMS previews, the terms - so the dock is subtracted before the sweep rather than weakening the

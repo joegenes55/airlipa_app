@@ -852,7 +852,9 @@ export class ProtectedPaymentEngine {
       draft.preDisputeState = aggregate.state;
       draft.dimensions.dispute = 'OPEN';
       draft.dispute = {
-        caseReference: `DSP-${this.nextId('dsp')}`,
+        // A case reference is read aloud to a customer, so it carries one prefix and no second
+        // one: "DSP-000019", not "DSP-dsp000019".
+        caseReference: `DSP-${this.nextId('')}`,
         openedBy: input.actor.id,
         reasonCode: input.reasonCode,
         description: input.description,
@@ -1795,7 +1797,15 @@ export class ProtectedPaymentEngine {
       channel: ShareChannel;
       expiresAt: string;
       snapshotFingerprint: string;
+      /**
+       * Which side of the agreement the person holding this link is on. The grant records who
+       * issued it, so the recipient is the other party; the screen uses this to know whose
+       * acceptance or dispatch it would be recording, and never shows the issuer their own side.
+       */
+      counterpartyParty: 'BUYER' | 'SELLER';
       canAccept: boolean;
+      /** The seller's own steps, offered only by a `VIEW_AND_FULFIL` link they opened. */
+      canFulfil: boolean;
       canDispute: boolean;
     };
     message: string;
@@ -1812,6 +1822,8 @@ export class ProtectedPaymentEngine {
       if (!isGrantUsable(grant, now)) {
         return { status: 'EXPIRED', message: 'This link has expired. Ask for a new one.' };
       }
+      const counterpartyParty: 'BUYER' | 'SELLER' =
+        grant.issuedByPartyId === aggregate.terms.buyerPartyId ? 'SELLER' : 'BUYER';
       return {
         status: 'ACTIVE',
         message: 'Link is valid.',
@@ -1828,12 +1840,20 @@ export class ProtectedPaymentEngine {
           channel: grant.channel,
           expiresAt: grant.expiresAt,
           snapshotFingerprint: aggregate.terms.orderSnapshotHash.slice(0, 12).toUpperCase(),
+          counterpartyParty,
           canAccept:
-            grant.scope === 'VIEW_AND_ACCEPT' &&
+            (grant.scope === 'VIEW_AND_ACCEPT' || grant.scope === 'VIEW_AND_FULFIL') &&
             aggregate.state === 'DRAFT' &&
             !aggregate.terms.termsAcceptance.some(
-              acceptance => acceptance.party === (grant.issuedByPartyId === aggregate.terms.buyerPartyId ? 'SELLER' : 'BUYER'),
+              acceptance => acceptance.party === counterpartyParty,
             ),
+          // Dispatch and delivery are the seller's own record. The buyer never gets these buttons,
+          // and a read-only or accept-only link does not either, however it was forwarded.
+          canFulfil:
+            grant.scope === 'VIEW_AND_FULFIL' &&
+            counterpartyParty === 'SELLER' &&
+            (aggregate.state === 'FUNDED_PROTECTED' ||
+              aggregate.state === 'FULFILMENT_IN_PROGRESS'),
           canDispute:
             grant.scope === 'VIEW_AND_DISPUTE' &&
             ['FUNDED_PROTECTED', 'FULFILMENT_IN_PROGRESS', 'AWAITING_ACCEPTANCE'].includes(

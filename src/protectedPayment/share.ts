@@ -448,6 +448,8 @@ export function shareScopeLabel(scope: ShareScope): string {
       return 'View terms only';
     case 'VIEW_AND_ACCEPT':
       return 'Can review and accept';
+    case 'VIEW_AND_FULFIL':
+      return 'Can accept and update delivery';
     case 'VIEW_AND_DISPUTE':
       return 'Can review and raise a dispute';
     default:

@@ -125,7 +125,7 @@ export const LIFECYCLE_STAGES: Array<{ state: AggregateState; label: string; cus
   { state: 'FULFILMENT_IN_PROGRESS', label: 'Delivery', customerCopy: 'The seller is fulfilling your order' },
   { state: 'AWAITING_ACCEPTANCE', label: 'Confirm', customerCopy: 'Confirm the order to release, or raise a dispute' },
   { state: 'DISPUTE_FROZEN', label: 'Disputed', customerCopy: 'The disputed amount is frozen while we investigate' },
-  { state: 'OUTCOME_COMMITTED', label: 'Committed', customerCopy: 'Our ledger records where the money should go' },
+  { state: 'OUTCOME_COMMITTED', label: 'Committed', customerCopy: 'Where the money goes is recorded' },
   { state: 'EXECUTION_PENDING', label: 'Paying out', customerCopy: 'The licensed partner is moving the money' },
   { state: 'EXECUTION_EXCEPTION', label: 'Review', customerCopy: 'We are verifying the payment with the provider' },
   { state: 'SETTLED', label: 'Settled', customerCopy: 'Payment is final and reconciled' },
@@ -166,7 +166,7 @@ export function customerStatusLine(
     case 'DISPUTE_FROZEN':
       return `TZS ${payment.allocations.disputeFrozen.toLocaleString('en-US')} is frozen while an independent analyst reviews the case.`;
     case 'OUTCOME_COMMITTED':
-      return 'The decision is recorded in our ledger. The payout is being arranged.';
+      return 'The outcome is recorded. The payout is being arranged.';
     case 'EXECUTION_PENDING':
       return 'The licensed partner is executing the transfer. This is not final until it confirms.';
     case 'EXECUTION_EXCEPTION':

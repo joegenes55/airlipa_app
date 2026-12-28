@@ -73,6 +73,75 @@ logging in again.
 > screen is neither docked nor named in `DOCKLESS_SCREENS`, so a new screen is a decision, not an
 > omission.
 
+> **Escrow is a product now, not a demo console — changed 2026-12-28.** The detail screen used to
+> offer buttons for whoever was holding the ball: "Seller accepts too (demo)", "Seller has started
+> fulfilment", "Record verified delivery evidence", "Assign an independent analyst", "Send payout
+> instructions", "Certify against the custody statement", "Settle and close the agreement", and a
+> "Simulate a provider timeout (UNKNOWN)" control. All of that is gone. What is left on a buyer's
+> screen is the buyer's own work — accept the terms, pay, confirm delivery and release, raise or
+> withdraw a dispute, share the agreement — and `PpWaitingNotice` says who is acting instead of
+> pretending the customer is operations staff.
+>
+> - **The counterparty acts from the link they were sent.** `ShareScope` gained `VIEW_AND_FULFIL`
+>   ("Can accept + update"), which is what the share sheet now defaults to when the buyer sends an
+>   agreement to the seller. On that link the seller accepts the same terms version, marks the order
+>   dispatched, adds a courier reference so delivery can be recorded, or declines and triggers the
+>   refund. `openSharedAgreement()` exposes `counterpartyParty`, `canAccept` and `canFulfil`, and the
+>   engine still authorises every one of those commands against the bound party — the grant only
+>   decides which buttons are drawn. A read-only or accept-only link cannot dispatch anything.
+> - **The payout completes itself.** When the buyer confirms delivery, `completePayout()` queues the
+>   legs, takes the provider results, matches the custody statement and settles — the same commands
+>   with the same roles the old buttons issued one at a time, because in a deployment that is a
+>   backend job rather than four taps. A failure stops the chain and is shown; the screen never
+>   reports a payout that did not happen.
+> - **The ledger is not a customer screen.** "Open ledger and audit trail", the whole
+>   `'escrow-ledger'` screen and the `PpLedger` component are deleted, and the copy that told
+>   customers the ledger was authoritative now says "our records". `FinancialLedger` itself is
+>   untouched — it is where the engine's invariants live — it simply has no user interface.
+> - **Rejections are written for people.** `runPp()` passes engine messages through `customerCopy()`,
+>   which strips the architecture-document citations (`(§6.3.4 T11)`, `(UC-007)`, …) that belong in
+>   the log and not on a phone. Dispute reasons are chips with customer labels mapped onto the
+>   `reasonCode` values the engine stores, instead of a free-text field that could open a case with
+>   "NOT_AS_DESCRIBED" as its description.
+> - **Kept on purpose at the time:** the "Engine state dimensions", "Payables and legs" and
+>   reconciliation blocks, and the versioned fee/dispute policy lines. That call was reversed the same
+>   day — see the next note.
+
+> **Escrow is six steps and one timeline — changed 2026-12-28 (later the same day).** The previous pass
+> removed the demo controls but left the flow seven screens long and the detail screen still carried
+> engine internals, which read as a confusing product even to the person who asked for it. Both are
+> gone.
+>
+> The buyer's path is now **create → share → pay**, and everything after that is one screen:
+>
+> 1. **Create the contract** — item, seller, amount, release terms. This form is also the buyer's
+>    signature, so there is no separate "accept the terms" screen. **`'escrow-terms'` and
+>    `'escrow-review'` are deleted from the `Screen` union.**
+> 2. **Share the link** — QR, WhatsApp or SMS, one button to create it, one to preview what the seller
+>    sees. No TTL/scope/language chips, no template id, no segment counter, no recipient-number field.
+> 3. **Pay** — one tap on the contract screen runs `markFundingInitiated` + `confirmFunding`. The fee is
+>    shown as three lines (you pay / fee / seller receives) before the button, not on a review screen.
+>
+> The seller accepts, marks dispatch and records delivery from the same link, as before. When the buyer
+> releases, `completePayout()` closes the agreement on its own.
+>
+> - **One timeline is the only progress indicator.** `EscrowTimeline` / `escrowSteps()` derive six plain
+>   steps from the aggregate: *contract created → seller accepted → money in escrow → order on its way →
+>   delivered → money released*. The current step is the only one with a sentence under it, so the
+>   screen answers "where is this?" without a wall of state. `ESCROW_BADGE` maps the engine's states onto
+>   the same plain language (`MONEY IN ESCROW`, `YOUR DECISION`, `COMPLETED`) for the badge and the list
+>   rows, so `OUTCOME_COMMITTED` and `EXECUTION_PENDING` both read as "releasing".
+> - **Removed from `PpDetail`:** the 8-stage `StateRail`, the money-position grid and conservation
+>   footer, `DimensionGrid` ("Engine state dimensions"), payables and legs, the reconciliation case
+>   banner, and the versioned policy block. `PpWaitingNotice` now appears only for the states a timeline
+>   step cannot describe — a frozen case, a payout in flight, a provider result being verified.
+> - **Nothing was simplified behind the screen.** Every engine command, guard, version check and audit
+>   write is untouched: this changed what the customer is shown, not what the engine enforces. The
+>   seller's link still authorises its own commands against the bound party.
+> - **Tests follow the new path.** `openFundedDetail()` in `__tests__/App.test.tsx` drives create → link
+>   → seller accepts from the preview → pay, and the assertions check the timeline and the plain
+>   badges rather than engine state names. 206 tests pass; `tsc` and `eslint` are clean.
+
 ## Install dependencies
 
 Run this after cloning, and again after pulling a branch that changed `package.json`:
