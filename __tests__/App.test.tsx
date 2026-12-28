@@ -216,10 +216,12 @@ test('adds money from a tapped provider and shows a top-up receipt', async () =>
   await setField(renderer, 'Amount in Tanzanian shillings', '50000');
   await pressButton(renderer, 'Continue');
   expect(containsText(renderer, 'Wallet after this')).toBe(true);
-  // The provider that was tapped is what the summary carries, together with the wallet number under
-  // it - formatted, not the string the user typed.
+  // The provider that was tapped is carried as its logo beside the formatted wallet number, not as
+  // the operator's name: the mark is what the user matched on the previous screen.
   expect(containsText(renderer, 'Coming from')).toBe(true);
-  expect(containsText(renderer, 'M-PESA · +255 754 000 111')).toBe(true);
+  expect(containsText(renderer, '+255 754 000 111')).toBe(true);
+  expect(containsText(renderer, 'M-PESA ·')).toBe(false);
+  expect(hostNodes(renderer, 'summary-logo').length).toBe(1);
   // A top-up must have no fee and must not claim to move protected money.
   expect(containsText(renderer, 'TZS 0')).toBe(true);
   await pressButton(renderer, 'Continue');
@@ -330,6 +332,27 @@ test('the review step is a summary and a button, with nothing between them', asy
   expect(containsText(renderer, '3 / 3 · CODE VERIFICATION')).toBe(true);
 });
 
+test('the review step shows the operator mark instead of typing its name', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Add money');
+  await pressButton(renderer, 'Mix by YAS');
+  await setField(renderer, 'Mix by YAS number', '0713 000 222');
+  await setField(renderer, 'Amount in Tanzanian shillings', '25000');
+  await pressButton(renderer, 'Continue');
+  expect(containsText(renderer, 'Review top-up')).toBe(true);
+  // One mark, and it is the one that was tapped: the a11y label carries the name, the row does not.
+  expect(hostNodes(renderer, 'summary-logo').length).toBe(1);
+  const mark = hostNodes(renderer, 'summary-logo')[0];
+  // The Image's label is not rendered text, so it is read off the node rather than the screen.
+  expect(mark.props.accessibilityLabel).toBe('Mix by YAS logo');
+  expect(mark.props.source).toBeDefined();
+  expect(containsText(renderer, 'Mix by YAS ·')).toBe(false);
+  expect(containsText(renderer, '+255 713 000 222')).toBe(true);
+  // The amount is not the number the user typed, and the fee row is untouched by this change.
+  expect(containsText(renderer, 'TZS 25,000')).toBe(true);
+});
+
 test('the payment receipt reads as a slip and can be shared', async () => {
   const renderer = await renderApp();
   await login(renderer);
@@ -354,19 +377,73 @@ test('the payment receipt reads as a slip and can be shared', async () => {
   // The seal is an icon now, not a raw tick character rendered in whatever the device font is.
   expect(showsText(renderer, '\u2713')).toBe(false);
 
+  // Sharing attaches the PDF document, so the plain-text sheet is not used at all.
   const shareSpy = jest
     .spyOn(Share, 'share')
     .mockImplementation(
       (() => Promise.resolve({ action: 'sharedAction' })) as unknown as typeof Share.share,
     );
-  await pressButton(renderer, 'Share receipt');
+  await pressAndSettle(renderer, 'Share receipt');
+  expect(shareSpy).not.toHaveBeenCalled();
+  shareSpy.mockRestore();
+
+  const write = BlobUtil.fs.writeFile as unknown as jest.Mock;
+  const chooser = BlobUtil.open.chooser as unknown as jest.Mock;
+  expect(write).toHaveBeenCalledTimes(1);
+  // A transient payload for the sheet goes to the cache directory, not to documents.
+  expect(String(write.mock.calls[0][0])).toMatch(/\/cache\/receipt-TX-\d+\.pdf$/);
+  expect(String.fromCharCode(...(write.mock.calls[0][1] as number[])).startsWith('%PDF-1.4')).toBe(true);
+  expect(chooser).toHaveBeenCalledTimes(1);
+  expect(chooser.mock.calls[0][0]).toBe(write.mock.calls[0][0]);
+  expect(chooser.mock.calls[0][1]).toEqual({ mime: 'application/pdf', title: 'Share receipt' });
+});
+
+test('a receipt with no file system still goes out as text', async () => {
+  const renderer = await renderApp();
+  await toTransferReceipt(renderer);
+  // No writable file means no document to attach, which is the one job left for the text payload:
+  // the user must still be able to send the receipt.
+  (BlobUtil.fs.writeFile as unknown as jest.Mock).mockImplementationOnce(() =>
+    Promise.reject(new Error('ENOENT')),
+  );
+  const shareSpy = jest
+    .spyOn(Share, 'share')
+    .mockImplementation(
+      (() => Promise.resolve({ action: 'sharedAction' })) as unknown as typeof Share.share,
+    );
+
+  await pressAndSettle(renderer, 'Share receipt');
+
   expect(shareSpy).toHaveBeenCalledTimes(1);
   const payload = shareSpy.mock.calls[0][0] as unknown as { title: string; message: string };
-  expect(payload.title).toBe('AirLipa payment receipt');
   expect(payload.message).toContain('TZS 75,000');
   expect(payload.message).toContain('Sent to: Asha Mushi');
-  expect(payload.message).toContain('Status: Completed');
-  expect(payload.message).toContain('Reference: TX-');
+  expect(containsText(renderer, 'shared as text')).toBe(true);
+  // Falling back must not also claim a document exists.
+  expect(BlobUtil.open.chooser).not.toHaveBeenCalled();
+  shareSpy.mockRestore();
+});
+
+test('backing out of the share sheet does not send the text receipt instead', async () => {
+  const renderer = await renderApp();
+  await toTransferReceipt(renderer);
+  // The chooser rejects when the user cancels. Treating that as "no file" would fire a second,
+  // unasked-for share of a different format.
+  (BlobUtil.open.chooser as unknown as jest.Mock).mockImplementationOnce(() =>
+    Promise.reject(new Error('user cancelled')),
+  );
+  const shareSpy = jest
+    .spyOn(Share, 'share')
+    .mockImplementation(
+      (() => Promise.resolve({ action: 'sharedAction' })) as unknown as typeof Share.share,
+    );
+
+  await pressAndSettle(renderer, 'Share receipt');
+
+  expect(BlobUtil.fs.writeFile).toHaveBeenCalledTimes(1);
+  expect(shareSpy).not.toHaveBeenCalled();
+  expect(containsText(renderer, 'ready whenever you want to share it')).toBe(true);
+  expect(containsText(renderer, 'shared as text')).toBe(false);
   shareSpy.mockRestore();
 });
 
@@ -375,6 +452,7 @@ test('the payment receipt reads as a slip and can be shared', async () => {
 beforeEach(() => {
   (BlobUtil.fs.writeFile as unknown as jest.Mock).mockClear();
   (BlobUtil.open.file as unknown as jest.Mock).mockClear();
+  (BlobUtil.open.chooser as unknown as jest.Mock).mockClear();
 });
 
 /**
@@ -450,12 +528,17 @@ test('the receipt cannot leave the app holding what the payload rules forbid', a
   await pressButton(renderer, 'Continue to confirmation');
   await pressButton(renderer, 'Send TZS 75,000');
 
+  // The document is what normally leaves the app, so the fallback is forced in order to read the
+  // text form and hold it against the same rules.
+  (BlobUtil.fs.writeFile as unknown as jest.Mock).mockImplementationOnce(() =>
+    Promise.reject(new Error('ENOENT')),
+  );
   const shareSpy = jest
     .spyOn(Share, 'share')
     .mockImplementation(
       (() => Promise.resolve({ action: 'sharedAction' })) as unknown as typeof Share.share,
     );
-  await pressButton(renderer, 'Share receipt');
+  await pressAndSettle(renderer, 'Share receipt');
   const message = (shareSpy.mock.calls[0][0] as unknown as { message: string }).message;
   shareSpy.mockRestore();
 

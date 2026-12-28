@@ -12,7 +12,9 @@ import {
 
 const receipt: ReceiptPdfData = {
   title: 'Transfer successful',
-  amount: 'TZS 75,000',
+  kindLabel: 'BANK TRANSFER',
+  currency: 'TZS',
+  amount: '75,000',
   caption: 'Asha Mushi',
   status: 'Completed',
   rows: [
@@ -41,6 +43,9 @@ test('a generated receipt is a PDF, not merely a file named .pdf', () => {
   expect(SAMPLE).toContain('/Count 1');
   expect(SAMPLE).toContain('/BaseFont /Helvetica ');
   expect(SAMPLE).toContain('/BaseFont /Helvetica-Bold');
+  // Courier is the third face, used for the reference the user may have to read aloud.
+  expect(SAMPLE).toContain('/BaseFont /Courier');
+  expect(SAMPLE).toContain('/F3 7 0 R');
 });
 
 test('the cross-reference table points at the objects it says it does', () => {
@@ -51,7 +56,7 @@ test('the cross-reference table points at the objects it says it does', () => {
   const table = SAMPLE.slice(startxref, SAMPLE.indexOf('trailer', startxref));
   const entries = table.split('\n').filter(line => /^\d{10} \d{5} [nf]/.test(line));
   // Object 0 is the free head slot; the rest are the real objects, in order.
-  expect(entries.length).toBeGreaterThanOrEqual(7);
+  expect(entries.length).toBe(9);
   expect(entries[0]).toBe('0000000000 65535 f ');
   entries.slice(1).forEach((entry, index) => {
     const offset = Number(entry.slice(0, 10));
@@ -76,21 +81,25 @@ test('the content stream declares the length it actually has', () => {
 
 test('the receipt prints the fields a dispute needs, in order', () => {
   const order = [
-    'AirLipa',
+    'A I R L I P A',
     'PAYMENT RECEIPT',
+    'BANK TRANSFER',
     'Transfer successful',
-    'TZS 75,000',
+    'TZS',
+    '75,000',
+    'COMPLETED',
     'TRANSACTION RECORD',
     'Status',
-    'Completed',
     'Sent to',
+    'Asha Mushi',
     'Destination',
     'Amount',
-    'Reference',
-    'TX-226008',
     'When',
     '28 December 2026 at 08:07',
+    'REFERENCE',
+    'TX-226008',
     'This message is not proof of payment.',
+    '1 / 1',
   ];
   let cursor = -1;
   for (const needle of order) {
@@ -100,18 +109,16 @@ test('the receipt prints the fields a dispute needs, in order', () => {
   }
 });
 
-test('the counterparty is printed once, not as a caption and again as a row', () => {
-  // The heading caption is the transaction title, which for a transfer is also the "Sent to" value.
-  // Two identical names on a receipt read like two parties were paid.
-  expect((SAMPLE.match(/\(Asha Mushi\) Tj/g) ?? []).length).toBe(1);
-  // A top-up's caption is not a row value, so it stays.
+test('a top-up keeps its caption, because it is not already a row', () => {
   const topUp = buildReceiptPdf({
     ...receipt,
     title: 'Money added',
+    kindLabel: 'WALLET TOP-UP',
     caption: 'Wallet top-up',
     rows: [['Added to', 'AirLipa wallet']],
   });
   expect(topUp).toContain('(Wallet top-up) Tj');
+  expect(topUp).toContain('(WALLET TOP-UP) Tj');
 });
 
 test('characters a PDF literal cannot carry are escaped rather than dropped', () => {
@@ -168,26 +175,63 @@ test('a long destination wraps instead of running off the page', () => {
   // Right-aligned text that is wider than the column would push its pen left past the margin; a
   // wrapped line cannot, and neither can any label. That is the check that a wrap actually happened.
   for (const match of wide.matchAll(/1 0 0 1 ([\d.]+) ([\d.]+) Tm/g)) {
-    expect(Number(match[1])).toBeGreaterThanOrEqual(56 - 0.01);
+    // MARGIN is 48pt: nothing may be set outside it.
+    expect(Number(match[1])).toBeGreaterThanOrEqual(48 - 0.01);
     expect(Number(match[2])).toBeGreaterThanOrEqual(0);
     expect(Number(match[2])).toBeLessThanOrEqual(842);
   }
 });
 
-test('the amount is set in bold figures at receipt size', () => {
-  expect(SAMPLE).toMatch(/\/F2 26 Tf [^\n]*\(TZS 75,000\) Tj/);
+test('the figure is set large and the currency small, not as one string', () => {
+  expect(SAMPLE).toMatch(/\/F2 27 Tf [^\n]*\(75,000\) Tj/);
+  expect(SAMPLE).toMatch(/\/F2 11 Tf [^\n]*\(TZS\) Tj/);
+});
+
+test('the reference is set once, in the fixed-pitch face', () => {
+  // Courier: 0754 and IIlO cannot be misread off a printed copy handed to a support desk.
+  expect(SAMPLE).toMatch(/\/F3 11 Tf [^\n]*\(TX-226008\) Tj/);
+  // Once only. An earlier draft carried it in the header, on a plate and in a footer strip, which
+  // read like three different transactions.
+  expect((SAMPLE.match(/\(TX-226008\) Tj/g) ?? []).length).toBe(1);
+});
+
+test('small headings are tracked, which is what makes them read as headings', () => {
+  // Tc is PDF's character-spacing operator. Without it, 7.5pt uppercase sits cramped against the
+  // 10pt body and the page reads as one run-on block of text.
+  const tracked = SAMPLE.match(/\nBT [\d. ]+ rg \/F[12] [\d.]+ Tf ([\d.]+) Tc/g) ?? [];
+  expect(tracked.filter(op => !op.endsWith(' 0 Tc')).length).toBeGreaterThanOrEqual(3);
+});
+
+test('the status badge is drawn as a shape, not as bare text', () => {
+  // A rounded path (curves, closed, filled) plus the uppercase label inside it.
+  expect(SAMPLE).toMatch(/c [\d.]+ [\d.]+ l [\d.]+ [\d.]+ [\d.]+ [\d.]+ [\d.]+ [\d.]+ c h f/);
+  expect(SAMPLE).toContain('(COMPLETED) Tj');
+});
+
+test('the document carries a brand rule and a page identity', () => {
+  // Accent bar bleeding to the top edge, and a page count in the footer like a printed form.
+  expect(SAMPLE).toMatch(/0\.090 0\.518 0\.329 rg 0\.00 834\.00 595\.00 8\.00 re f/);
+  expect(SAMPLE).toContain('(1 / 1) Tj');
+  expect(SAMPLE).toContain('/Subject (Payment receipt)');
+});
+
+test('the counterparty caption is not repeated as a row', () => {
+  expect((SAMPLE.match(/\(Asha Mushi\) Tj/g) ?? []).length).toBe(1);
 });
 
 test('advance widths come from the font metrics, not a guess', () => {
   // Helvetica-Bold 'M' is 833/1000 em, so four of them at 10pt measure 33.32pt.
-  expect(textWidth('MMMM', 10, true)).toBeCloseTo(33.32, 2);
+  expect(textWidth('MMMM', 10, 'bold')).toBeCloseTo(33.32, 2);
   // Helvetica regular 'i' is 222/1000 em.
   expect(textWidth('iiii', 10)).toBeCloseTo(8.88, 2);
+  // Courier is fixed pitch: every glyph is 600/1000, so 'iiii' and 'MMMM' measure the same.
+  expect(textWidth('iiii', 10, 'mono')).toBeCloseTo(24, 2);
+  expect(textWidth('MMMM', 10, 'mono')).toBeCloseTo(24, 2);
   // The bold face is wider than the regular face at the same size, which is what makes right
   // alignment of the value column land on the same edge.
-  // 'TZS 75,000' is a poor probe: Helvetica and Helvetica-Bold share the digit and comma widths, so
-  // it measures the same in both faces. Letters are where the faces diverge.
-  expect(textWidth('Destination', 10, true)).toBeGreaterThan(textWidth('Destination', 10, false));
+  // 'TZS 75,000' would be a poor probe: Helvetica and Helvetica-Bold share the digit and comma
+  // widths, so it measures the same in both faces. Letters are where the faces diverge.
+  expect(textWidth('Destination', 10, 'bold')).toBeGreaterThan(textWidth('Destination', 10, 'regular'));
 });
 
 test('bytes are the file, one char per octet', () => {

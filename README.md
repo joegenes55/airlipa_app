@@ -68,11 +68,19 @@ moved to Lucide.
 
 ### Payment receipts
 
-Every payment receipt screen can be shared as text and downloaded as a PDF. The PDF is produced by
-`src/receiptPdf.ts`, which writes the page itself — header text, Helvetica metrics, object table and
-xref — so the app carries no PDF library. That module is pure functions over strings and byte arrays,
-which means Jest asserts the actual file: header, `%%EOF`, `/Length` honesty, and that every xref
-offset lands on the object it claims. A generated sample parses cleanly under `pypdf`.
+Every payment receipt screen can be **shared** and **downloaded**, and both carry the same document:
+the receipt PDF. Share writes it to the cache directory and hands it to the platform's file sheet;
+Download writes it to the app's documents directory and opens it. The plain-text form survives only as
+the fallback when no file could be written, so there is still a way to send the receipt.
+
+The PDF is produced by `src/receiptPdf.ts`, which writes the page itself — tracked small caps, real
+Helvetica and Helvetica-Bold advance widths from the Adobe AFM metrics, a Courier reference, bezier
+rounded rectangles for the status pill and summary plate — so the app carries no PDF library. That
+module is pure functions over strings and byte arrays, which means Jest asserts the actual file:
+header, `%%EOF`, `/Length` honesty, 20-byte xref entries, and that every offset lands on the object it
+claims. Generated samples were also checked with two independent parsers, `pypdf` and MuPDF
+(`pymupdf`), and rendered to PNG for a visual pass — which is how the two layout defects (a brand line
+printed over the title, and a status pill the same colour as the band behind it) were caught.
 
 React Native core has no file system, so writing those bytes needs `react-native-blob-util`. The file
 is written to the app's own documents directory, which requires no runtime permission on either
@@ -82,8 +90,9 @@ different things to the user.
 
 A receipt is the one screen that shows everything the ledger holds, so its *outbound* copy is where the
 payload rules (`src/protectedPayment/share.ts`, PD-02/PD-03/NOTIF-04) actually bite: institution names
-are replaced with "a partner institution" and runs of nine or more digits are masked before either the
-share text or the PDF is produced, and the approved not-proof-of-payment line is appended. The screen
+are replaced with "a partner institution" and runs of nine or more digits are masked before the
+document is produced — both the downloaded file and the one handed to the share sheet — and the approved
+not-proof-of-payment line is printed on it. The fallback text is redacted the same way. The screen
 keeps the full record. `assertSharePayloadSafe` is called at send time, so a future ledger field that
 carries something forbidden fails in development instead of shipping.
 
