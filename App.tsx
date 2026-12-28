@@ -38,6 +38,8 @@ import CircleQuestionMark from 'lucide-react-native/icons/circle-question-mark';
 import ScrollText from 'lucide-react-native/icons/scroll-text';
 import Share2 from 'lucide-react-native/icons/share-2';
 import FileDown from 'lucide-react-native/icons/file-down';
+import Landmark from 'lucide-react-native/icons/landmark';
+import Smartphone from 'lucide-react-native/icons/smartphone';
 import {
   SafeAreaProvider,
   useSafeAreaInsets,
@@ -146,6 +148,12 @@ type Transaction = {
   kind: 'sent' | 'received' | 'bill' | 'withdrawal' | 'deposit';
   status: string;
   date: string;
+  /**
+   * What the transfer cost, separate from `amount`. The recipient receives `amount`; the wallet loses
+   * `amount + fee`, so the two must not be collapsed into one number - and a receipt may not print a
+   * fee the ledger never recorded, which is why it is carried rather than recomputed.
+   */
+  fee?: number;
   /**
    * ISO instant the entry was recorded. `date` is what the list shows; it cannot be trusted to
    * place a point on a time axis, because 'Just now' is still 'Just now' at midnight.
@@ -261,10 +269,31 @@ function AppContent() {
   const [transactions, setTransactions] = useState(initialTransactions);
   const [selectedTransaction, setSelectedTransaction] =
     useState<Transaction>(initialTransactions[0]);
-  const [transferRecipient, setTransferRecipient] = useState('Asha Mushi');
-  const [transferBank, setTransferBank] = useState('NMB Bank');
-  const [transferAccount, setTransferAccount] = useState('0123 4567 890');
+  /**
+   * The send flow's destination. One screen, two shapes: a mobile wallet is reached by MSISDN and a
+   * bank account by number, so the fields under the tabs change but the recipient's name does not.
+   *
+   * Everything starts empty on purpose. A prefilled 'Asha Mushi / NMB Bank' looks like a form that is
+   * already half-sent, which is the wrong feeling for the one screen where a wrong digit costs money.
+   */
+  const [transferChannel, setTransferChannel] = useState<TransferChannel>('mobile');
+  const [transferRecipient, setTransferRecipient] = useState('');
+  const [transferProviderKey, setTransferProviderKey] = useState<DepositProviderKey | null>(null);
+  /** Per-operator again, for the same reason the top-up keeps four inboxes apart. */
+  const [transferNumbers, setTransferNumbers] = useState<
+    Partial<Record<DepositProviderKey, string>>
+  >({});
+  const [transferBankKey, setTransferBankKey] = useState<TransferBankKey | null>(null);
+  const [transferAccount, setTransferAccount] = useState('');
+  const [transferError, setTransferError] = useState('');
   const [transferAmount, setTransferAmount] = useState('75000');
+  /**
+   * Step 4 authorises an outbound payment with a one-time code on the account holder's own number,
+   * the same proof the top-up uses. The app PIN is what unlocks the app; it is not evidence that the
+   * person holding the phone approved this particular transfer.
+   */
+  const [transferOtp, setTransferOtp] = useState(['', '', '', '', '', '']);
+  const [transferOtpMessage, setTransferOtpMessage] = useState('');
   const [depositAmount, setDepositAmount] = useState('50000');
   // Starts empty on purpose: the four providers are tap-to-select, so there is no sensible default
   // to pre-type, and a pre-selected one would be a guess about where the user's money lives.
@@ -407,6 +436,7 @@ function AppContent() {
     amount: string,
     kind: Transaction['kind'],
     receiptScreen: Screen,
+    fee = 0,
   ) => {
     const item: Transaction = {
       id: `TX-${Date.now().toString().slice(-6)}`,
@@ -414,13 +444,17 @@ function AppContent() {
       detail,
       amount: Number(amount.replace(/\D/g, '')) || 0,
       kind,
+      // Recorded, not implied: a receipt may only print a fee the ledger actually charged.
+      fee,
       status: 'Completed',
       date: 'Just now',
       at: new Date().toISOString(),
     };
     setTransactions(current => [item, ...current]);
     if (kind === 'sent' || kind === 'bill' || kind === 'withdrawal') {
-      setBalance(current => Math.max(0, current - item.amount));
+      // The fee leaves the wallet with the transfer. Showing a total the balance never paid is how a
+      // receipt ends up disagreeing with the account it came from.
+      setBalance(current => Math.max(0, current - item.amount - fee));
     }
     if (kind === 'deposit') {
       // A top-up must move the balance the opposite way to a withdrawal. Same button label,
@@ -429,6 +463,39 @@ function AppContent() {
     }
     setSelectedTransaction(item);
     setScreen(receiptScreen);
+  };
+
+  /**
+   * Open the send form already filled with a saved beneficiary.
+   *
+   * Passing null is 'Add a beneficiary': the form must arrive empty, because a half-filled destination
+   * is the version of a prefilled form that gets sent by accident.
+   */
+  const startBeneficiary = (
+    channel: TransferChannel | null,
+    name: string,
+    destination: {
+      providerKey?: DepositProviderKey;
+      number?: string;
+      bankKey?: TransferBankKey;
+      account?: string;
+    },
+  ) => {
+    const next = channel ?? 'mobile';
+    setTransferChannel(next);
+    setTransferRecipient(name);
+    setTransferProviderKey(channel === 'mobile' ? destination.providerKey ?? null : null);
+    setTransferNumbers(
+      channel === 'mobile' && destination.providerKey && destination.number
+        ? { [destination.providerKey]: destination.number }
+        : {},
+    );
+    setTransferBankKey(channel === 'bank' ? destination.bankKey ?? null : null);
+    setTransferAccount(channel === 'bank' ? destination.account ?? '' : '');
+    setTransferError('');
+    setTransferOtp(['', '', '', '', '', '']);
+    setTransferOtpMessage('');
+    setScreen('send-recipient');
   };
 
   const amountText = (value: string) =>
@@ -456,6 +523,18 @@ function AppContent() {
   // ledger entry must agree on which provider the money came from.
   const depositProvider = DEPOSIT_PROVIDERS.find(item => item.key === depositProviderKey) ?? null;
   const depositNumber = depositProvider !== null ? providerNumbers[depositProvider.key] ?? '' : '';
+  const transferProvider = DEPOSIT_PROVIDERS.find(item => item.key === transferProviderKey) ?? null;
+  const transferBank = TRANSFER_BANKS.find(item => item.key === transferBankKey) ?? null;
+  const transferNumber =
+    transferProvider !== null ? transferNumbers[transferProvider.key] ?? '' : '';
+  const transferAmountValue = Number(transferAmount.replace(/\D/g, '')) || 0;
+  const transferFeeValue = transferFee(transferChannel, transferAmountValue);
+  const transferTotal = transferAmountValue + transferFeeValue;
+  /** True once the destination is complete enough to show back to the user as a chip. */
+  const destinationReady =
+    transferChannel === 'mobile'
+      ? transferProvider !== null && transferNumber.trim() !== ''
+      : transferBank !== null && transferAccount.trim() !== '';
 
   /**
    * Write the receipt to the device as a PDF, then hand it to whatever opens PDFs.
@@ -1167,32 +1246,145 @@ function AppContent() {
       'SEND MONEY',
       <>
         <StepLabel step="1" total="4" label="Recipient details" />
-        <Text style={styles.pageTitle}>Bank destination</Text>
-        <Text style={styles.mutedText}>Who would you like to send money to?</Text>
+        <Text style={styles.pageTitle}>Who are you paying?</Text>
+        <ChannelTabs
+          channel={transferChannel}
+          onSelect={next => {
+            setTransferChannel(next);
+            setTransferError('');
+          }}
+        />
+        <Text style={styles.channelHint}>
+          {transferChannel === 'mobile'
+            ? 'Lands in a mobile wallet, on the number you enter.'
+            : 'Lands in a bank account. The bank matches the holder name before it clears.'}
+        </Text>
+        {/* One name field, above the tabs' consequence: whichever lane is chosen, the recipient's name
+            is what the destination is checked against. */}
         <Field
+          autoCapitalize="words"
           label="Recipient full name"
+          onChangeText={value => {
+            setTransferRecipient(value);
+            setTransferError('');
+          }}
+          placeholder="As it appears on their account"
           value={transferRecipient}
-          onChangeText={setTransferRecipient}
-          placeholder="Enter recipient name"
         />
-        <Field
-          label="Bank"
-          value={transferBank}
-          onChangeText={setTransferBank}
-          placeholder="Select a bank"
+        {transferChannel === 'mobile' ? (
+          <>
+            <ProviderPicker
+              label="Mobile money operator"
+              onSelect={key => {
+                setTransferProviderKey(key);
+                setTransferError('');
+              }}
+              selected={transferProviderKey}
+              testID="send-providers"
+            />
+            {/* Same rule as the top-up: an unselected wallet has no number to ask for. */}
+            {transferProvider === null ? (
+              <View style={styles.depositGap} testID="send-destination-gap" />
+            ) : (
+              <View style={styles.providerNumber} testID="send-number-field">
+                <Field
+                  keyboardType="phone-pad"
+                  label={`${transferProvider.name} number`}
+                  onChangeText={value => {
+                    const key = transferProvider.key;
+                    setTransferNumbers(current => ({ ...current, [key]: value }));
+                    setTransferError('');
+                  }}
+                  placeholder="0754 000 111"
+                  value={transferNumber}
+                />
+              </View>
+            )}
+          </>
+        ) : (
+          <>
+            <BankPicker
+              onSelect={key => {
+                setTransferBankKey(key);
+                setTransferError('');
+              }}
+              selected={transferBankKey}
+            />
+            <Field
+              keyboardType="number-pad"
+              label="Account number"
+              onChangeText={value => {
+                setTransferAccount(formatAccountNumber(value));
+                setTransferError('');
+              }}
+              placeholder="0123 4567 890"
+              value={transferAccount}
+            />
+          </>
+        )}
+        {destinationReady && (
+          <DestinationChip
+            detail={
+              transferChannel === 'mobile'
+                ? formatMsisdn(transferNumber)
+                : `${transferBank?.name ?? 'Bank'} · ${transferAccount}`
+            }
+            mark={
+              transferChannel === 'mobile'
+                ? { logo: transferProvider?.logo, name: transferProvider?.name ?? 'Mobile money' }
+                : {
+                    monogram: transferBank?.short,
+                    name: transferBank?.name ?? 'Bank',
+                    tint: transferBank?.tint,
+                  }
+            }
+            name={transferRecipient.trim() || 'Named on the next step'}
+          />
+        )}
+        {transferError !== '' && (
+          <Text accessibilityRole="alert" style={styles.errorMessage} testID="send-error">
+            {transferError}
+          </Text>
+        )}
+        <PrimaryButton
+          title="Continue"
+          onPress={() => {
+            const name = transferRecipient.trim();
+            if (name.length < 3) {
+              setTransferError('Enter the recipient\u2019s full name, as it appears on their account.');
+              return;
+            }
+            if (transferChannel === 'mobile') {
+              if (transferProviderKey === null) {
+                setTransferError('Pick which operator holds their wallet.');
+                return;
+              }
+              if (transferNumber.trim() === '') {
+                setTransferError(`Enter the ${transferProvider?.name ?? ''} number to send to.`);
+                return;
+              }
+              // The same validator sign-up uses, in the same words: a number that cannot receive an
+              // SMS cannot receive a transfer either.
+              if (!isTanzanianMobile(transferNumber)) {
+                setTransferError(
+                  'That is not a Tanzanian mobile number. Use 06x or 07x, e.g. 0754 000 111.',
+                );
+                return;
+              }
+            } else {
+              if (transferBankKey === null) {
+                setTransferError('Choose the bank you are paying.');
+                return;
+              }
+              if (transferAccount.replace(/\D/g, '').length < 8) {
+                setTransferError('Enter the full account number, not a short reference.');
+                return;
+              }
+            }
+            setTransferError('');
+            setScreen('send-amount');
+          }}
         />
-        <Field
-          label="Account number"
-          value={transferAccount}
-          onChangeText={setTransferAccount}
-          placeholder="Enter account number"
-          keyboardType="number-pad"
-        />
-        <InfoBanner
-          title="Double-check the details"
-          message="Make sure the recipient name and account number are correct before continuing."
-        />
-        <PrimaryButton title="Continue" onPress={() => setScreen('send-amount')} />
       </>,
       { subtitle: '1 / 4 · RECIPIENT', onBack: goBack },
     );
@@ -1200,17 +1392,83 @@ function AppContent() {
     content = page(
       'SEND MONEY',
       <>
-        <StepLabel step="2" total="4" label="Transfer amount" />
+        <StepLabel step="2" total="4" label="Amount" />
         <Text style={styles.pageTitle}>How much would you like to send?</Text>
-        <AmountField value={transferAmount} onChangeText={setTransferAmount} />
-        <SummaryLine label="Recipient" value={transferRecipient || 'Not set'} />
-        <SummaryLine label="Transfer fee" value="TZS 500" />
-        <SummaryLine label="Total" value={`TZS ${amountText(transferAmount)}`} strong />
-        <InfoBanner
-          title="Fast and secure"
-          message="Your transfer will be sent securely to the bank account above."
+        <DestinationChip
+          detail={
+            transferChannel === 'mobile'
+              ? `${transferProvider?.name ?? 'Mobile money'} · ${formatMsisdn(transferNumber)}`
+              : `${transferBank?.name ?? 'Bank'} · ${transferAccount}`
+          }
+          mark={
+            transferChannel === 'mobile'
+              ? { logo: transferProvider?.logo, name: transferProvider?.name ?? 'Mobile money' }
+              : {
+                  monogram: transferBank?.short,
+                  name: transferBank?.name ?? 'Bank',
+                  tint: transferBank?.tint,
+                }
+          }
+          name={transferRecipient.trim()}
         />
-        <PrimaryButton title="Review transfer" onPress={() => setScreen('send-review')} />
+        <AmountField
+          onChangeText={value => {
+            setTransferAmount(value);
+            setTransferError('');
+          }}
+          note={`Wallet balance: TZS ${balance.toLocaleString('en-US')}`}
+          presets={[10000, 25000, 50000, 100000]}
+          value={transferAmount}
+        />
+        {/* The fee belongs where the amount is typed, not on the screen after it: a charge discovered
+            at the last step is the one a user argues with. */}
+        {transferAmountValue > 0 && (
+          <View testID="send-cost">
+            <SummaryCard
+              rows={[
+                ['You send', `TZS ${amountText(transferAmount)}`],
+                ['Transfer fee', `TZS ${amountText(String(transferFeeValue))}`],
+                ['Total from wallet', `TZS ${amountText(String(transferTotal))}`],
+              ]}
+            />
+            <Text
+              style={transferTotal > balance ? styles.costNoteWarn : styles.costNote}
+              testID="send-cost-note"
+            >
+              {transferTotal > balance
+                ? `TZS ${(transferTotal - balance).toLocaleString('en-US')} over what your wallet holds.`
+                : `Wallet after this: TZS ${(balance - transferTotal).toLocaleString('en-US')}`}
+            </Text>
+          </View>
+        )}
+        {transferError !== '' && (
+          <Text accessibilityRole="alert" style={styles.errorMessage} testID="send-error">
+            {transferError}
+          </Text>
+        )}
+        <PrimaryButton
+          title="Review transfer"
+          onPress={() => {
+            if (transferAmountValue < TRANSFER_LIMITS.min) {
+              setTransferError('Enter an amount of TZS 1,000 or more.');
+              return;
+            }
+            if (transferAmountValue > TRANSFER_LIMITS.max) {
+              setTransferError(
+                'Single transfers are limited to TZS 5,000,000. Try a smaller amount.',
+              );
+              return;
+            }
+            if (transferTotal > balance) {
+              setTransferError(
+                `Your wallet holds TZS ${balance.toLocaleString('en-US')}. Add money or send less.`,
+              );
+              return;
+            }
+            setTransferError('');
+            setScreen('send-review');
+          }}
+        />
       </>,
       { subtitle: '2 / 4 · AMOUNT', onBack: goBack },
     );
@@ -1221,20 +1479,56 @@ function AppContent() {
         <StepLabel step="3" total="4" label="Review transfer" />
         <Text style={styles.pageTitle}>Review your transfer</Text>
         <SummaryCard
-          rows={[
-            ['Recipient', transferRecipient],
-            ['Bank', transferBank],
-            ['Account number', transferAccount],
-            ['Amount', `TZS ${amountText(transferAmount)}`],
-            ['Transfer fee', 'TZS 500'],
-            ['Total', `TZS ${amountText(transferAmount)}`],
-          ]}
+          rows={
+            transferChannel === 'mobile'
+              ? [
+                  ['Recipient', transferRecipient.trim()],
+                  // The operator's mark stands in for its name, exactly as on the top-up review, and
+                  // the number is what the money is addressed to.
+                  [
+                    'Mobile money',
+                    formatMsisdn(transferNumber),
+                    {
+                      logo: transferProvider?.logo,
+                      name: transferProvider?.name ?? 'Mobile money',
+                    },
+                  ],
+                  ['Amount', `TZS ${amountText(transferAmount)}`],
+                  ['Transfer fee', `TZS ${amountText(String(transferFeeValue))}`],
+                  ['Total', `TZS ${amountText(String(transferTotal))}`],
+                ]
+              : [
+                  ['Recipient', transferRecipient.trim()],
+                  // Spelled out in full, because 'NBC' on its own is not enough to catch a typo in a
+                  // bank name before money moves.
+                  ['Bank', transferBank?.name ?? ''],
+                  [
+                    'Account number',
+                    transferAccount,
+                    {
+                      monogram: transferBank?.short,
+                      name: transferBank?.name ?? 'Bank',
+                      tint: transferBank?.tint,
+                    },
+                  ],
+                  ['Amount', `TZS ${amountText(transferAmount)}`],
+                  ['Transfer fee', `TZS ${amountText(String(transferFeeValue))}`],
+                  ['Total', `TZS ${amountText(String(transferTotal))}`],
+                ]
+          }
         />
         <InfoBanner
-          title="Please review carefully"
-          message="Transfers sent to the wrong account may not be reversible."
+          title="Check the number once more"
+          message="A transfer sent to the wrong account may not be reversible, whether it lands in a wallet or a bank."
         />
-        <PrimaryButton title="Continue to confirmation" onPress={() => setScreen('send-confirm')} />
+        <PrimaryButton
+          title="Continue to confirmation"
+          onPress={() => {
+            setTransferOtp(['', '', '', '', '', '']);
+            setTransferOtpMessage('');
+            setScreen('send-confirm');
+          }}
+        />
       </>,
       { subtitle: '3 / 4 · REVIEW', onBack: goBack },
     );
@@ -1244,34 +1538,82 @@ function AppContent() {
       <>
         <StepLabel step="4" total="4" label="Confirm transfer" />
         <View style={styles.lockBadge}>
-          <Text style={styles.badgeGlyph}>▣</Text>
+          <Icon name="shield" size={21} tone={colors.blue} />
         </View>
-        <Text style={styles.pageTitle}>Confirm transfer</Text>
+        <Text style={styles.pageTitle}>Code Verification</Text>
         <Text style={styles.mutedText}>
-          Enter your AirLipa PIN to send TZS {amountText(transferAmount)}.
+          Enter the 6-digit code sent to{' '}
+          {phoneNumber.trim() === '' ? 'your phone' : formatMsisdn(phoneNumber)}. TZS{' '}
+          {amountText(String(transferTotal))} leaves your wallet, including a{' '}
+          TZS {amountText(String(transferFeeValue))} fee.
         </Text>
-        <Field
-          label="AirLipa PIN"
-          value={password}
-          onChangeText={setPassword}
-          placeholder="Enter your PIN"
-          keyboardType="number-pad"
-          secureTextEntry
-        />
+        <View style={styles.codeRow}>
+          {transferOtp.map((digit, index) => (
+            <TextInput
+              accessibilityLabel={`Transfer code digit ${index + 1}`}
+              key={index}
+              keyboardType="number-pad"
+              maxLength={1}
+              onChangeText={value => {
+                const next = value.replace(/[^0-9]/g, '').slice(-1);
+                setTransferOtp(current =>
+                  current.map((item, itemIndex) => (itemIndex === index ? next : item)),
+                );
+                setTransferOtpMessage('');
+              }}
+              style={styles.authCodeInput}
+              value={digit}
+            />
+          ))}
+        </View>
+        {transferOtpMessage !== '' && (
+          <Text
+            accessibilityRole="alert"
+            style={
+              transferOtpMessage.startsWith('New code')
+                ? styles.successMessage
+                : styles.errorMessage
+            }
+          >
+            {transferOtpMessage}
+          </Text>
+        )}
         <PrimaryButton
           title={`Send TZS ${amountText(transferAmount)}`}
-          onPress={() =>
+          onPress={() => {
+            if (!transferOtp.every(Boolean)) {
+              setTransferOtpMessage('Enter the 6-digit code to continue.');
+              return;
+            }
+            setTransferOtpMessage('');
             addTransaction(
-              transferRecipient,
-              `${transferBank} · Bank transfer`,
+              transferRecipient.trim() || 'Transfer',
+              transferChannel === 'mobile'
+                ? `${transferProvider?.name ?? 'Mobile money'} \u00b7 Mobile wallet`
+                : `${transferBank?.name ?? 'Bank'} \u00b7 Bank transfer`,
               transferAmount,
               'sent',
               'send-receipt',
-            )
-          }
+              transferFeeValue,
+            );
+          }}
         />
+        <Pressable
+          accessibilityLabel="Resend code"
+          onPress={() => {
+            setTransferOtp(['', '', '', '', '', '']);
+            setTransferOtpMessage(
+              `New code sent to ${
+                phoneNumber.trim() === '' ? 'your phone' : formatMsisdn(phoneNumber)
+              }.`,
+            );
+          }}
+          style={({ pressed }) => [styles.linkButton, pressed && styles.pressed]}
+        >
+          <Text style={styles.linkText}>Resend code</Text>
+        </Pressable>
       </>,
-      { subtitle: '4 / 4 · CONFIRM', onBack: goBack },
+      { subtitle: '4 / 4 · CODE VERIFICATION', onBack: goBack },
     );
   } else if (screen === 'send-receipt') {
     content = transactionReceiptPage(
@@ -2595,9 +2937,21 @@ function AppContent() {
           <Text style={styles.balanceCaption}>AirLipa wallet ·•• 4821</Text>
         </View>
         <SectionHeading title="Saved beneficiaries" />
-        <FeatureRow glyph="A" title="Asha Mushi" detail="NMB Bank · 0123 4567 890" onPress={() => setScreen('send-recipient')} />
-        <FeatureRow glyph="J" title="Juma Ally" detail="M-Pesa · 0754 000 111" onPress={() => setScreen('send-recipient')} />
-        <SecondaryButton title="Add a beneficiary" onPress={() => setScreen('send-recipient')} />
+        <FeatureRow
+          glyph="A"
+          title="Asha Mushi"
+          detail="NMB Bank · 0123 4567 890"
+          onPress={() => startBeneficiary('bank', 'Asha Mushi', { bankKey: 'nmb', account: '0123 4567 890' })}
+        />
+        <FeatureRow
+          glyph="J"
+          title="Juma Ally"
+          detail="M-PESA · 0754 000 111"
+          onPress={() =>
+            startBeneficiary('mobile', 'Juma Ally', { providerKey: 'mpesa', number: '0754 000 111' })
+          }
+        />
+        <SecondaryButton title="Add a beneficiary" onPress={() => startBeneficiary(null, '', {})} />
       </>,
       { onBack: goBack },
     );
@@ -3060,16 +3414,237 @@ const DEPOSIT_PROVIDERS: Array<{
   { key: 'halopesa', name: 'HaloPesa', logo: require('./assets/providers/halopesa.png') },
 ];
 
-function ProviderPicker({
+type TransferChannel = 'mobile' | 'bank';
+type TransferBankKey = 'nmb' | 'crdb' | 'nbc' | 'stanbic' | 'kcb' | 'azania';
+
+/**
+ * The banks a transfer can be sent to.
+ *
+ * Six, not thirty: a picker that needs a search box is a search box. Every name here must also appear
+ * in `INSTITUTION_TOKENS`, because a destination the user can choose is a destination that must not
+ * leak into a receipt they forward to someone else.
+ *
+ * `short` is what the monogram tile prints - these institutions are known by their acronym, and a
+ * letter tile is honest about being a stand-in where no artwork is licensed.
+ */
+const TRANSFER_BANKS: Array<{ key: TransferBankKey; name: string; short: string; tint: string }> = [
+  { key: 'nmb', name: 'NMB Bank', short: 'NMB', tint: '#0B4EA2' },
+  { key: 'crdb', name: 'CRDB Bank', short: 'CRDB', tint: '#B3261E' },
+  { key: 'nbc', name: 'National Bank of Commerce', short: 'NBC', tint: '#123A6B' },
+  { key: 'stanbic', name: 'Stanbic Bank', short: 'STB', tint: '#0A5CA8' },
+  { key: 'kcb', name: 'KCB Bank', short: 'KCB', tint: '#0A6B3C' },
+  { key: 'azania', name: 'Azania Bank', short: 'AZN', tint: '#5B2A86' },
+];
+
+const TRANSFER_LIMITS = { min: 1000, max: 5_000_000 };
+
+/**
+ * What a transfer costs, by destination kind. A bank payment is a flat charge; a move into a mobile
+ * wallet is proportional to what moves, so the fee is recomputed as the amount is typed rather than
+ * printed as a constant nobody can check.
+ */
+function transferFee(channel: TransferChannel, amount: number): number {
+  if (amount <= 0) {
+    return 0;
+  }
+  if (channel === 'bank') {
+    return 500;
+  }
+  return Math.min(1200, Math.max(50, Math.round(amount / 100)));
+}
+
+/** Account numbers are read in groups of four; the state stays digits-only like every other field. */
+function formatAccountNumber(value: string): string {
+  return value
+    .replace(/\D/g, '')
+    .slice(0, 20)
+    .replace(/(\d{4})(?=\d)/g, '$1 ')
+    .trim();
+}
+
+/**
+ * Destination tabs: mobile wallet or bank account.
+ *
+ * A tab rather than two cards, because the choice is exclusive and binary, and because the fields
+ * below change shape - the control has to read as "pick one lane", not "pick one of four things".
+ */
+function ChannelTabs({
+  channel,
+  onSelect,
+}: {
+  channel: TransferChannel;
+  onSelect: (next: TransferChannel) => void;
+}) {
+  const tabs: Array<{ key: TransferChannel; label: string; icon: string }> = [
+    { key: 'mobile', label: 'Mobile money', icon: 'phone' },
+    { key: 'bank', label: 'Bank account', icon: 'bank' },
+  ];
+  return (
+    <View style={styles.channelTabs} testID="send-channel-tabs">
+      {tabs.map(tab => {
+        const active = tab.key === channel;
+        return (
+          <Pressable
+            accessibilityLabel={tab.label}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: active }}
+            key={tab.key}
+            onPress={() => onSelect(tab.key)}
+            style={({ pressed }) => [
+              styles.channelTab,
+              active && styles.channelTabActive,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Icon name={tab.icon} size={17} tone={active ? colors.blue : colors.muted} />
+            <Text style={[styles.channelTabLabel, active && styles.channelTabLabelActive]}>
+              {tab.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+/**
+ * The bank selector.
+ *
+ * Inlined rather than modal: this is a six-item decision the user should be able to back out of with
+ * the same thumb, and a sheet would take the destination off screen at the exact moment it is being
+ * chosen. The list closes itself on selection so the form below stays visible.
+ */
+function BankPicker({
   selected,
   onSelect,
 }: {
-  selected: DepositProviderKey | null;
-  onSelect: (key: DepositProviderKey) => void;
+  selected: TransferBankKey | null;
+  onSelect: (key: TransferBankKey) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const chosen = TRANSFER_BANKS.find(item => item.key === selected) ?? null;
+  return (
+    <View style={styles.field} testID="send-bank-picker">
+      <Text style={styles.fieldLabel}>Bank</Text>
+      <Pressable
+        accessibilityLabel="Select a bank"
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen(value => !value)}
+        style={({ pressed }) => [
+          styles.bankTrigger,
+          chosen !== null && styles.bankTriggerFilled,
+          open && styles.bankTriggerOpen,
+          pressed && styles.pressed,
+        ]}
+      >
+        {chosen !== null ? (
+          <View style={styles.bankChosen}>
+            <Text style={styles.bankTriggerText}>{chosen.name}</Text>
+          </View>
+        ) : (
+          <Text style={styles.bankTriggerPlaceholder}>Choose where the money is going</Text>
+        )}
+        <View
+          style={[
+            styles.bankChevron,
+            open && { transform: [{ rotate: '90deg' }] },
+          ]}
+        >
+          <Icon name="chevron" size={15} tone={colors.muted} />
+        </View>
+      </Pressable>
+      {open && (
+        <View style={styles.bankList} testID="send-bank-list">
+          {TRANSFER_BANKS.map((bank, index) => {
+            const active = bank.key === selected;
+            return (
+              <Pressable
+                accessibilityLabel={bank.name}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                key={bank.key}
+                onPress={() => {
+                  onSelect(bank.key);
+                  setOpen(false);
+                }}
+                style={({ pressed }) => [
+                  styles.bankRow,
+                  // The list rounds off below this row, so its divider would sit on the curve.
+                  index === TRANSFER_BANKS.length - 1 && styles.bankRowLast,
+                  active && styles.bankRowActive,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={[styles.bankMark, { backgroundColor: bank.tint }]}>{bank.short}</Text>
+                <Text style={styles.bankRowName}>{bank.name}</Text>
+                {active ? (
+                  <Icon name="check" size={15} tone={colors.blue} />
+                ) : (
+                  <View style={styles.bankRowTail} />
+                )}
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+    </View>
+  );
+}
+
+/**
+ * The destination, as it will be charged: mark, name, where it lands.
+ *
+ * Carried through steps 2 to 4 so the amount is never typed against an empty screen - the question a
+ * transfer screen has to keep answering is 'to whom'.
+ */
+function DestinationChip({
+  name,
+  mark,
+  detail,
+}: {
+  name: string;
+  mark: { logo?: number; monogram?: string; tint?: string; name: string };
+  detail: string;
 }) {
   return (
-    <View testID="deposit-providers">
-      <Text style={styles.fieldLabel}>Money from</Text>
+    <View style={styles.destinationChip} testID="send-destination-chip">
+      {mark.logo !== undefined ? (
+        <Image
+          accessibilityLabel={`${mark.name} logo`}
+          resizeMode="contain"
+          source={mark.logo}
+          style={styles.destinationLogo}
+          testID="send-destination-logo"
+        />
+      ) : (
+        <Text style={[styles.destinationMark, { backgroundColor: mark.tint ?? colors.navy }]}>
+          {mark.monogram ?? '?'}
+        </Text>
+      )}
+      <View style={styles.destinationCopy}>
+        <Text style={styles.destinationName}>{name}</Text>
+        <Text style={styles.destinationDetail}>{detail}</Text>
+      </View>
+    </View>
+  );
+}
+
+function ProviderPicker({
+  selected,
+  onSelect,
+  label = 'Money from',
+  testID = 'deposit-providers',
+}: {
+  selected: DepositProviderKey | null;
+  onSelect: (key: DepositProviderKey) => void;
+  /** Whose wallet it is: the same four logos answer 'coming from' on a top-up and 'going to' here. */
+  label?: string;
+  testID?: string;
+}) {
+  return (
+    <View testID={testID}>
+      <Text style={styles.fieldLabel}>{label}</Text>
       <View style={styles.providerGrid}>
         {DEPOSIT_PROVIDERS.map(provider => {
           const active = provider.key === selected;
@@ -3219,7 +3794,14 @@ function InfoBanner({
  * The third slot is optional rather than a union of two tuple shapes, because `row.length > 2` does
  * not narrow a union - TypeScript still reports `row[2]` as possibly undefined.
  */
-type SummaryMark = { logo: number; name: string };
+type SummaryMark = {
+  /** Bundled artwork, for the four wallet operators. */
+  logo?: number;
+  /** Letters in a tinted tile, for institutions with no licensed mark to ship. */
+  monogram?: string;
+  tint?: string;
+  name: string;
+};
 type SummaryRow = [string, string, SummaryMark?];
 
 function SummaryLine({
@@ -3228,12 +3810,16 @@ function SummaryLine({
   strong,
   logo,
   logoName,
+  monogram,
+  tint,
 }: {
   label: string;
   value: string;
   strong?: boolean;
   logo?: number;
   logoName?: string;
+  monogram?: string;
+  tint?: string;
 }) {
   return (
     <View style={[styles.summaryLine, strong && styles.summaryLineStrong]}>
@@ -3250,6 +3836,15 @@ function SummaryLine({
             style={styles.summaryLogo}
             testID="summary-logo"
           />
+        ) : monogram !== undefined ? (
+          // Same slot as the logo, so a bank row and a wallet row line up. The institution's name is
+          // on the row's value already; the tile is the mark, not the label.
+          <Text
+            style={[styles.summaryMonogram, tint ? { backgroundColor: tint } : null]}
+            testID="summary-monogram"
+          >
+            {monogram}
+          </Text>
         ) : null}
         <Text style={[styles.summaryValue, strong && styles.summaryStrong]}>{value}</Text>
       </View>
@@ -3268,6 +3863,8 @@ function SummaryCard({ rows }: { rows: SummaryRow[] }) {
           strong={index === rows.length - 1}
           logo={row[2]?.logo}
           logoName={row[2]?.name}
+          monogram={row[2]?.monogram}
+          tint={row[2]?.tint}
         />
       ))}
     </View>
@@ -3302,10 +3899,26 @@ function StepLabel({
   total: string;
   label: string;
 }) {
+  const current = Number(step) || 0;
+  const count = Number(total) || 0;
   return (
-    <Text style={styles.stepLabel}>
-      {step} / {total} · {label.toUpperCase()}
-    </Text>
+    <View style={styles.stepHead}>
+      {/* The fraction says where you are; the track says how much is left, which is the part a user
+          reads without stopping to divide. Four steps of a payment is worth showing. */}
+      <View
+        accessibilityLabel={`Step ${current} of ${count}`}
+        style={styles.stepTrack}
+        testID="step-progress"
+      >
+        {Array.from({ length: count }, (_, index) => (
+          <View key={index} style={[styles.stepPip, index < current && styles.stepPipOn]} />
+        ))}
+      </View>
+      {/* The fraction is deliberately absent: the header directly above it already reads
+          '1 / 4 · RECIPIENT', and printing the same pair twice made the top of the screen look like a
+          bug. The track carries the position, these words carry the name of the step. */}
+      <Text style={styles.stepLabel}>{label.toUpperCase()}</Text>
+    </View>
   );
 }
 
@@ -3349,6 +3962,10 @@ export const ICONS: Record<string, typeof House> = {
   terms: ScrollText,
   share: Share2,
   download: FileDown,
+  // The two destination kinds of the send flow. `bank` is a classical portico because a building is
+  // what a bank account means to a user; `phone` is the handset the wallet actually lives on.
+  bank: Landmark,
+  phone: Smartphone,
 };
 
 /** Which of the old placeholder characters map onto an icon. Letters stay letters when they are
@@ -5808,6 +6425,220 @@ const styles = StyleSheet.create({
     color: colors.green,
     fontSize: 16,
     fontWeight: '800',
+  },
+  // --- send flow: destination tabs, bank picker, destination chip -------------------------------
+  // A segmented control, not two cards: the choice is exclusive and binary, and the fields beneath it
+  // change shape, so the control has to read as one lane of two.
+  channelTabs: {
+    backgroundColor: colors.background,
+    borderColor: colors.border,
+    borderRadius: 13,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 4,
+    marginBottom: 9,
+    marginTop: 2,
+    padding: 4,
+  },
+  channelTab: {
+    alignItems: 'center',
+    borderColor: 'transparent',
+    borderRadius: 10,
+    borderWidth: 1,
+    flex: 1,
+    flexDirection: 'row',
+    gap: 7,
+    justifyContent: 'center',
+    minHeight: 42,
+  },
+  channelTabActive: {
+    backgroundColor: colors.surface,
+    borderColor: colors.blue,
+  },
+  channelTabLabel: {
+    color: colors.muted,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  channelTabLabelActive: {
+    color: colors.navy,
+  },
+  // What the chosen lane actually does, in one line, above the fields it changes.
+  channelHint: {
+    color: colors.muted,
+    fontSize: 11.5,
+    lineHeight: 17,
+    marginBottom: 14,
+  },
+  bankTrigger: {
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: 10,
+    borderWidth: 1,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    minHeight: 48,
+    paddingHorizontal: 13,
+  },
+  bankTriggerFilled: {
+    borderColor: colors.blue,
+  },
+  // The open list hangs off the trigger, so the seam between them is removed rather than doubled.
+  bankTriggerOpen: {
+    borderBottomLeftRadius: 0,
+    borderBottomRightRadius: 0,
+    borderBottomWidth: 0,
+  },
+  bankChosen: {
+    flex: 1,
+    flexDirection: 'row',
+  },
+  bankTriggerText: {
+    color: colors.navy,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  bankTriggerPlaceholder: {
+    color: colors.muted,
+    fontSize: 14,
+  },
+  bankChevron: {
+    paddingLeft: 8,
+  },
+  bankList: {
+    backgroundColor: colors.surface,
+    borderColor: colors.blue,
+    borderBottomLeftRadius: 12,
+    borderBottomRightRadius: 12,
+    borderTopWidth: 1,
+    borderWidth: 1,
+    marginTop: -1,
+    overflow: 'hidden',
+  },
+  bankRow: {
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+    flexDirection: 'row',
+    gap: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+  },
+  bankRowActive: {
+    backgroundColor: colors.blueSoft,
+  },
+  bankRowLast: {
+    borderBottomWidth: 0,
+  },
+  // Letters, not artwork: no licence covers these marks, so the tile says so instead of imitating one.
+  bankMark: {
+    borderRadius: 8,
+    color: colors.surface,
+    fontSize: 9,
+    fontWeight: '800',
+    height: 30,
+    letterSpacing: 0.3,
+    lineHeight: 30,
+    overflow: 'hidden',
+    textAlign: 'center',
+    width: 34,
+  },
+  bankRowName: {
+    color: colors.navy,
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
+  bankRowTail: {
+    width: 15,
+  },
+  destinationChip: {
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: 13,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 11,
+    marginBottom: 16,
+    paddingHorizontal: 13,
+    paddingVertical: 12,
+  },
+  destinationLogo: {
+    height: 26,
+    width: 34,
+  },
+  destinationMark: {
+    borderRadius: 8,
+    color: colors.surface,
+    fontSize: 9.5,
+    fontWeight: '800',
+    height: 30,
+    letterSpacing: 0.3,
+    lineHeight: 30,
+    overflow: 'hidden',
+    textAlign: 'center',
+    width: 36,
+  },
+  destinationCopy: {
+    flex: 1,
+  },
+  destinationName: {
+    color: colors.navy,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  destinationDetail: {
+    color: colors.muted,
+    fontSize: 11.5,
+    marginTop: 2,
+  },
+  costNote: {
+    color: colors.muted,
+    fontSize: 11.5,
+    marginBottom: 14,
+    marginTop: -6,
+  },
+  costNoteWarn: {
+    color: colors.red,
+    fontSize: 11.5,
+    fontWeight: '600',
+    marginBottom: 14,
+    marginTop: -6,
+  },
+  // Step label with its progress track: the fraction and the remainder, at a glance.
+  stepHead: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 9,
+    marginBottom: 2,
+  },
+  stepTrack: {
+    flexDirection: 'row',
+    gap: 4,
+  },
+  stepPip: {
+    backgroundColor: colors.border,
+    borderRadius: 2,
+    height: 4,
+    width: 20,
+  },
+  stepPipOn: {
+    backgroundColor: colors.blue,
+  },
+  summaryMonogram: {
+    borderRadius: 6,
+    color: colors.surface,
+    fontSize: 8,
+    fontWeight: '800',
+    height: 22,
+    letterSpacing: 0.2,
+    lineHeight: 22,
+    overflow: 'hidden',
+    textAlign: 'center',
+    width: 27,
   },
   helperText: {
     color: colors.muted,

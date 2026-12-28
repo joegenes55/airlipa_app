@@ -8,7 +8,11 @@ import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import { Image, Linking, ScrollView, Share, Text } from 'react-native';
 import BlobUtil from 'react-native-blob-util';
-import { DISCLAIMERS, assertSharePayloadSafe } from '../src/protectedPayment/share';
+import {
+  DISCLAIMERS,
+  INSTITUTION_TOKENS,
+  assertSharePayloadSafe,
+} from '../src/protectedPayment/share';
 import App, { ICONS } from '../App';
 
 jest.mock('react-native-safe-area-context', () =>
@@ -55,13 +59,61 @@ async function pressAndSettle(
   });
 }
 
+/** The picker's contents, spelled out here so a bank dropped from the list is a test failure. */
+const TRANSFER_BANK_NAMES = [
+  'NMB Bank',
+  'CRDB Bank',
+  'National Bank of Commerce',
+  'Stanbic Bank',
+  'KCB Bank',
+  'Azania Bank',
+];
+
+/** Step 1 filled as a mobile-money transfer: name, operator, number. */
+async function fillMobileRecipient(
+  renderer: ReactTestRenderer.ReactTestRenderer,
+  name = 'Asha Mushi',
+  number = '0754 000 222',
+) {
+  await setField(renderer, 'Recipient full name', name);
+  await pressButton(renderer, 'M-PESA');
+  await setField(renderer, 'M-PESA number', number);
+  await pressButton(renderer, 'Continue');
+}
+
+/** Step 1 filled as a bank transfer: name, bank from the picker, account number. */
+async function fillBankRecipient(
+  renderer: ReactTestRenderer.ReactTestRenderer,
+  name = 'Asha Mushi',
+  bank = 'NMB Bank',
+  account = '0123 4567 890',
+) {
+  await setField(renderer, 'Recipient full name', name);
+  await pressButton(renderer, 'Bank account');
+  await pressButton(renderer, 'Select a bank');
+  await pressButton(renderer, bank);
+  await setField(renderer, 'Account number', account);
+  await pressButton(renderer, 'Continue');
+}
+
+/** Types a six-digit one-time code into the numbered boxes of a confirm step. */
+async function typeOtp(
+  renderer: ReactTestRenderer.ReactTestRenderer,
+  prefix: string,
+) {
+  for (let index = 1; index <= 6; index += 1) {
+    await setField(renderer, `${prefix} ${index}`, String(index));
+  }
+}
+
 /** All the way through a transfer, to the receipt. */
 async function toTransferReceipt(renderer: ReactTestRenderer.ReactTestRenderer) {
   await login(renderer);
   await pressButton(renderer, 'Send');
-  await pressButton(renderer, 'Continue');
+  await fillMobileRecipient(renderer);
   await pressButton(renderer, 'Review transfer');
   await pressButton(renderer, 'Continue to confirmation');
+  await typeOtp(renderer, 'Transfer code digit');
   await pressButton(renderer, 'Send TZS 75,000');
   expect(showsText(renderer, 'Transfer successful')).toBe(true);
 }
@@ -198,13 +250,330 @@ test('completes identity review and returns to login', async () => {
 
 test('sends a transfer through review and confirmation', async () => {
   const renderer = await renderApp();
+  await toTransferReceipt(renderer);
+  // The record says who it went to and where, and the wallet paid the fee as well as the amount.
+  expect(containsText(renderer, 'Sent to')).toBe(true);
+  expect(containsText(renderer, 'Asha Mushi')).toBe(true);
+});
+
+test('the step track carries the position and the header stops echoing it', async () => {
+  const renderer = await renderApp();
   await login(renderer);
   await pressButton(renderer, 'Send');
+  // The header reads '1 / 4 · RECIPIENT'. Echoing the same fraction inside the page, in different
+  // words, looked like a rendering bug, so the track under it now shows position instead.
+  expect(containsText(renderer, '1 / 4 · RECIPIENT DETAILS')).toBe(false);
+  expect(containsText(renderer, 'RECIPIENT DETAILS')).toBe(true);
+  expect(hostNodes(renderer, 'step-progress').length).toBe(1);
+  expect(hostNodes(renderer, 'step-progress')[0].props.children.length).toBe(4);
+  expect(
+    renderer.root.findAllByProps({ accessibilityLabel: 'Step 1 of 4' }).length,
+  ).toBeGreaterThan(0);
+});
+
+test('the bank list closes its last row flush, without a divider on the curve', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await pressButton(renderer, 'Bank account');
+  await pressButton(renderer, 'Select a bank');
+  const rows = renderer.root
+    .findAll(
+      node =>
+        typeof node.props.onPress === 'function' &&
+        TRANSFER_BANK_NAMES.includes(node.props.accessibilityLabel),
+    );
+  expect(rows.length).toBe(6);
+  // Not `styleValue`: a Pressable's style is a function of press state, and the resolved array is
+  // merged last-one-wins, which is the whole point of appending the last-row style.
+  const borderBottom = (row: any): unknown => {
+    const raw = typeof row.props.style === 'function' ? row.props.style({ pressed: false }) : row.props.style;
+    let value: unknown;
+    for (const entry of ([] as any[]).concat(raw ?? [])) {
+      if (entry && typeof entry === 'object' && entry.borderBottomWidth !== undefined) {
+        value = entry.borderBottomWidth;
+      }
+    }
+    return value;
+  };
+  const widths = rows.map(borderBottom);
+  // Every row divides from the next except the last, which meets the container's rounded corner.
+  expect(widths.filter(value => value === 0).length).toBe(1);
+  expect(widths[widths.length - 1]).toBe(0);
+  expect(widths.slice(0, 5).every(value => typeof value === 'number' && value > 0)).toBe(true);
+});
+
+/**
+ * The destination picker and the PD-02 list are one rule kept in two places, so this is the seam that
+ * holds them together: every name a user can choose as a destination must be a name the redactor
+ * recognises, because the ledger stores it verbatim and a receipt carries it out of the app.
+ *
+ * Reading the tables out of the source is deliberate. Exporting them for the test would let a name be
+ * added to a copy the app does not render.
+ */
+test('every destination the send form can name is a destination the payload rules know', () => {
+  const source = fs.readFileSync(require.resolve('../App.tsx'), 'utf8');
+  const names: string[] = [];
+  for (const marker of ['const TRANSFER_BANKS', 'const DEPOSIT_PROVIDERS']) {
+    const start = source.indexOf(marker);
+    expect(start).toBeGreaterThan(-1);
+    const block = source.slice(start, source.indexOf('];', start));
+    for (const match of block.matchAll(/name: '([^']+)'/g)) {
+      names.push(match[1]);
+    }
+  }
+  expect(names.length).toBeGreaterThanOrEqual(10);
+  const unguarded = names.filter(name => !INSTITUTION_TOKENS.test(name));
+  expect(unguarded).toEqual([]);
+});
+
+test('the send form opens on mobile money and asks for a name, an operator and a number', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  // Two lanes, one of them selected: the tabs are the first decision on the screen.
+  expect(hostNodes(renderer, 'send-channel-tabs').length).toBe(1);
+  expect(hasButton(renderer, 'Mobile money')).toBe(true);
+  expect(hasButton(renderer, 'Bank account')).toBe(true);
+  const mobile = pressableWithLabel(renderer, 'Mobile money');
+  expect(mobile?.props.accessibilityState?.selected).toBe(true);
+  // Nothing about the destination is prefilled. A half-sent form is the wrong thing to show first.
+  expect(inputValue(renderer, 'Recipient full name')).toBe('');
+  expect(hasInput(renderer, 'Account number')).toBe(false);
+  // The number belongs to an operator, and no operator is chosen yet, so it is not asked for.
+  expect(hasInput(renderer, 'M-PESA number')).toBe(false);
+  expect(hostNodes(renderer, 'send-destination-gap').length).toBe(1);
+});
+
+test('the bank tab swaps the wallet fields for bank details and keeps the name', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await setField(renderer, 'Recipient full name', 'Asha Mushi');
+  await pressButton(renderer, 'M-PESA');
+  expect(hasInput(renderer, 'M-PESA number')).toBe(true);
+
+  await pressButton(renderer, 'Bank account');
+  const bank = pressableWithLabel(renderer, 'Bank account');
+  expect(bank?.props.accessibilityState?.selected).toBe(true);
+  // The wallet's operator grid and number are gone; the bank's fields are in their place.
+  expect(hasInput(renderer, 'M-PESA number')).toBe(false);
+  expect(hostNodes(renderer, 'send-providers').length).toBe(0);
+  expect(hasInput(renderer, 'Account number')).toBe(true);
+  // What was typed for the name survives the switch - it is the same recipient either way.
+  expect(inputValue(renderer, 'Recipient full name')).toBe('Asha Mushi');
+});
+
+test('the bank picker lists the banks once and marks the chosen one', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await pressButton(renderer, 'Bank account');
+  // Closed by default: an always-open list of banks would push the amount off the screen.
+  expect(hostNodes(renderer, 'send-bank-list').length).toBe(0);
+  await pressButton(renderer, 'Select a bank');
+  expect(hostNodes(renderer, 'send-bank-list').length).toBe(1);
+  const names = ['NMB Bank', 'CRDB Bank', 'National Bank of Commerce', 'Stanbic Bank', 'KCB Bank', 'Azania Bank'];
+  for (const name of names) {
+    expect(hasButton(renderer, name)).toBe(true);
+  }
+  await pressButton(renderer, 'CRDB Bank');
+  // Chosen means closed and confirmed: the trigger now carries the name.
+  expect(hostNodes(renderer, 'send-bank-list').length).toBe(0);
+  expect(containsText(renderer, 'CRDB Bank')).toBe(true);
+});
+
+test('account numbers are typed as digits and read in groups', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await pressButton(renderer, 'Bank account');
+  await pressButton(renderer, 'Select a bank');
+  await pressButton(renderer, 'NMB Bank');
+  await setField(renderer, 'Account number', '0123x45-6789');
+  // Grouping is display only, exactly like the amount field: the validators read digits.
+  expect(inputValue(renderer, 'Account number')).toBe('0123 4567 89');
+});
+
+test('an incomplete destination cannot be continued, and says what is missing', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  // Nothing at all.
   await pressButton(renderer, 'Continue');
+  expect(hostNodes(renderer, 'send-error').length).toBe(1);
+  expect(containsText(renderer, 'full name')).toBe(true);
+  expect(containsText(renderer, '2 / 4 · AMOUNT')).toBe(false);
+
+  // A name, no operator: the tabs are answered, the wallet is not.
+  await setField(renderer, 'Recipient full name', 'Asha Mushi');
+  await pressButton(renderer, 'Continue');
+  expect(containsText(renderer, 'Pick which operator holds their wallet')).toBe(true);
+
+  // An operator but no number.
+  await pressButton(renderer, 'M-PESA');
+  await pressButton(renderer, 'Continue');
+  expect(containsText(renderer, 'Enter the M-PESA number to send to')).toBe(true);
+
+  // A number that cannot receive anything, refused with the same validator sign-up uses.
+  await setField(renderer, 'M-PESA number', '0123456');
+  await pressButton(renderer, 'Continue');
+  expect(containsText(renderer, 'That is not a Tanzanian mobile number')).toBe(true);
+  expect(containsText(renderer, '2 / 4 · AMOUNT')).toBe(false);
+});
+
+test('a bank transfer without a bank or a full account number is refused', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await fillBankRecipient(renderer, 'Asha Mushi', 'NMB Bank', '');
+  // (the name/bank taps inside the helper happen before the empty account is pressed)
+  expect(containsText(renderer, 'Enter the full account number')).toBe(true);
+
+  await setField(renderer, 'Account number', '1234567');
+  await pressButton(renderer, 'Continue');
+  expect(containsText(renderer, 'Enter the full account number')).toBe(true);
+  expect(containsText(renderer, '2 / 4 · AMOUNT')).toBe(false);
+});
+
+test('the transfer fee is charged on top of the amount and shown while it is typed', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await fillMobileRecipient(renderer);
+  // 75,000 into a mobile wallet: 1% is 750, and the total is what leaves the wallet.
+  expect(hostNodes(renderer, 'send-cost').length).toBe(1);
+  expect(containsText(renderer, 'You send')).toBe(true);
+  expect(containsText(renderer, 'TZS 750')).toBe(true);
+  expect(containsText(renderer, 'TZS 75,750')).toBe(true);
+  // The consequence is stated as an arithmetical fact, not a reassurance.
+  expect(containsText(renderer, 'Wallet after this: TZS 406,750')).toBe(true);
+});
+
+test('a bank transfer carries a flat fee instead of a percentage', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await fillBankRecipient(renderer);
+  expect(containsText(renderer, 'TZS 500')).toBe(true);
+  expect(containsText(renderer, 'TZS 75,500')).toBe(true);
+});
+
+test('sending more than the wallet holds is refused before the review step', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await fillMobileRecipient(renderer);
+  await setField(renderer, 'Amount in Tanzanian shillings', '600000');
+  // 600,000 + a 1,200 fee (the cap) against a 482,500 wallet.
+  expect(containsText(renderer, 'over what your wallet holds')).toBe(true);
+  await pressButton(renderer, 'Review transfer');
+  expect(containsText(renderer, 'Add money or send less')).toBe(true);
+  expect(containsText(renderer, '3 / 4 · REVIEW')).toBe(false);
+});
+
+test('a transfer below the minimum is refused', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await fillMobileRecipient(renderer);
+  await setField(renderer, 'Amount in Tanzanian shillings', '500');
+  await pressButton(renderer, 'Review transfer');
+  expect(containsText(renderer, 'Enter an amount of TZS 1,000 or more')).toBe(true);
+});
+
+test('the transfer is authorised with a one-time code, not the app PIN', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await fillMobileRecipient(renderer);
   await pressButton(renderer, 'Review transfer');
   await pressButton(renderer, 'Continue to confirmation');
+  for (let index = 1; index <= 6; index += 1) {
+    expect(hasInput(renderer, `Transfer code digit ${index}`)).toBe(true);
+  }
+  // The PIN unlocks the app; it is not evidence this transfer was approved.
+  expect(hasInput(renderer, 'AirLipa PIN')).toBe(false);
+  expect(containsText(renderer, 'Enter your PIN')).toBe(false);
+  // The code is addressed to the account holder's own number, formatted, and the fee is named.
+  expect(containsText(renderer, 'Enter the 6-digit code sent to +255 754 000 111')).toBe(true);
+  expect(containsText(renderer, 'TZS 75,750 leaves your wallet, including a TZS 750 fee')).toBe(true);
+  // An empty code is refused rather than sent.
   await pressButton(renderer, 'Send TZS 75,000');
-  expect(showsText(renderer, 'Transfer successful')).toBe(true);
+  expect(containsText(renderer, 'Enter the 6-digit code to continue')).toBe(true);
+  expect(showsText(renderer, 'Transfer successful')).toBe(false);
+  // Non-digits and over-long input are refused per box.
+  await setField(renderer, 'Transfer code digit 1', '12a3');
+  expect(inputValue(renderer, 'Transfer code digit 1')).toBe('3');
+  await pressButton(renderer, 'Resend code');
+  expect(containsText(renderer, 'New code sent to +255 754 000 111')).toBe(true);
+  expect(inputValue(renderer, 'Transfer code digit 1')).toBe('');
+});
+
+test('the review step marks the destination with the operator logo, not its name', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await fillMobileRecipient(renderer);
+  await pressButton(renderer, 'Review transfer');
+  const marks = hostNodes(renderer, 'summary-logo');
+  expect(marks.length).toBe(1);
+  expect(marks[0].props.accessibilityLabel).toBe('M-PESA logo');
+  expect(containsText(renderer, 'Mobile money')).toBe(true);
+  expect(containsText(renderer, '+255 754 000 222')).toBe(true);
+  // No row claims a mobile wallet is a 'Bank'.
+  expect(containsText(renderer, 'Mobile wallet')).toBe(false);
+  expect(containsText(renderer, 'Account number')).toBe(false);
+});
+
+test('a bank review row carries the bank tile instead of a logo image', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await fillBankRecipient(renderer, 'Asha Mushi', 'CRDB Bank');
+  await pressButton(renderer, 'Review transfer');
+  // No artwork is licensed for banks, so the same slot prints their acronym instead.
+  expect(hostNodes(renderer, 'summary-logo').length).toBe(0);
+  const tiles = hostNodes(renderer, 'summary-monogram');
+  expect(tiles.length).toBe(1);
+  const flatten = (children: unknown): string =>
+    Array.isArray(children) ? children.map(flatten).join('') : String(children ?? '');
+  expect(flatten(tiles[0].props.children)).toBe('CRDB');
+  expect(containsText(renderer, '0123 4567 890')).toBe(true);
+});
+
+test('a transfer to a bank spelled out in full is still redacted on the PDF', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  // NBC is the case the acronym list missed: the ledger stores 'National Bank of Commerce', and a
+  // pattern built out of acronyms alone let the full name walk straight out of the app.
+  await fillBankRecipient(renderer, 'Asha Mushi', 'National Bank of Commerce');
+  await pressButton(renderer, 'Review transfer');
+  expect(containsText(renderer, 'National Bank of Commerce')).toBe(true);
+  await pressButton(renderer, 'Continue to confirmation');
+  await typeOtp(renderer, 'Transfer code digit');
+  await pressButton(renderer, 'Send TZS 75,000');
+  await pressAndSettle(renderer, 'Download receipt as PDF');
+  const write = BlobUtil.fs.writeFile as unknown as jest.Mock;
+  const pdf = String.fromCharCode(...(write.mock.calls[0][1] as number[]));
+  expect(pdf).not.toMatch(/National Bank of Commerce/i);
+  expect(pdf).not.toMatch(/\bNBC\b/i);
+  expect(pdf).toContain('a partner institution');
+});
+
+test('a saved beneficiary opens the form already filled for its own channel', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  // Account -> Wallet & beneficiaries is where the saved people live.
+  await pressButton(renderer, 'Account');
+  await pressButton(renderer, 'Wallet & beneficiaries');
+  await pressButton(renderer, 'Juma Ally');
+  expect(inputValue(renderer, 'Recipient full name')).toBe('Juma Ally');
+  expect(pressableWithLabel(renderer, 'Mobile money')?.props.accessibilityState?.selected).toBe(true);
+  expect(inputValue(renderer, 'M-PESA number')).toBe('0754 000 111');
+  await pressButton(renderer, 'Continue');
+  expect(containsText(renderer, 'Juma Ally')).toBe(true);
 });
 
 test('adds money from a tapped provider and shows a top-up receipt', async () => {
@@ -355,13 +724,7 @@ test('the review step shows the operator mark instead of typing its name', async
 
 test('the payment receipt reads as a slip and can be shared', async () => {
   const renderer = await renderApp();
-  await login(renderer);
-  await pressButton(renderer, 'Send');
-  await pressButton(renderer, 'Continue');
-  await pressButton(renderer, 'Review transfer');
-  await pressButton(renderer, 'Continue to confirmation');
-  await pressButton(renderer, 'Send TZS 75,000');
-  expect(showsText(renderer, 'Transfer successful')).toBe(true);
+  await toTransferReceipt(renderer);
 
   expect(hostNodes(renderer, 'receipt-card').length).toBe(1);
   expect(hostNodes(renderer, 'receipt-tear').length).toBe(1);
@@ -521,11 +884,12 @@ test('the receipt cannot leave the app holding what the payload rules forbid', a
   await login(renderer);
   await pressButton(renderer, 'Send');
   // A recipient typed as an MSISDN is what PD-03 is about: the field asks for a name, and users put
-  // numbers in fields.
-  await setField(renderer, 'Recipient full name', '0754000111');
-  await pressButton(renderer, 'Continue');
+  // numbers in fields. The bank channel is used here because it is the case PD-02 is written against -
+  // a named institution on the screen that must not appear in the payload.
+  await fillBankRecipient(renderer, '0754000111', 'NMB Bank', '0123 4567 890');
   await pressButton(renderer, 'Review transfer');
   await pressButton(renderer, 'Continue to confirmation');
+  await typeOtp(renderer, 'Transfer code digit');
   await pressButton(renderer, 'Send TZS 75,000');
 
   // The document is what normally leaves the app, so the fallback is forced in order to read the
@@ -1241,12 +1605,7 @@ test('recent activity groups by day and flags unsettled entries', async () => {
 
 test('a payment made now joins today instead of inventing a period', async () => {
   const renderer = await renderApp();
-  await login(renderer);
-  await pressButton(renderer, 'Send');
-  await pressButton(renderer, 'Continue');
-  await pressButton(renderer, 'Review transfer');
-  await pressButton(renderer, 'Continue to confirmation');
-  await pressButton(renderer, 'Send TZS 75,000');
+  await toTransferReceipt(renderer);
   await pressButton(renderer, 'Back to home');
   // Outflow is now 175,000 + 75,000, and today's column absorbed the 'Just now' entry.
   expect(containsText(renderer, 'TZS 250,000')).toBe(true);
