@@ -1409,6 +1409,60 @@ test('an action shows it is working before the screen changes, and a second tap 
   expect([...contracts]).toHaveLength(1);
 });
 
+test('sharing a receipt says it is preparing until the file and the sheet are done', async () => {
+  const renderer = await renderApp();
+  await toTransferReceipt(renderer);
+
+  // Hold the write open the way a slow disk would.
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  (BlobUtil.fs.writeFile as unknown as jest.Mock).mockImplementationOnce(() => gate);
+
+  await ReactTestRenderer.act(() => {
+    pressableWithLabel(renderer, 'Share receipt')!.props.onPress();
+  });
+  expect(isWorking(renderer, 'Share receipt')).toBe(true);
+  expect(containsText(renderer, 'Preparing…')).toBe(true);
+
+  await ReactTestRenderer.act(async () => {
+    release();
+    for (let tick = 0; tick < 8; tick += 1) {
+      await Promise.resolve();
+    }
+  });
+  expect(isWorking(renderer, 'Share receipt')).toBe(false);
+  expect(containsText(renderer, 'Preparing…')).toBe(false);
+  // The document still went to the sheet exactly once.
+  expect(BlobUtil.open.chooser).toHaveBeenCalledTimes(1);
+});
+
+test('opening the link in WhatsApp shows the button working and ignores a second tap', async () => {
+  const openURL = jest
+    .spyOn(Linking, 'openURL')
+    .mockResolvedValue(undefined) as jest.MockedFunction<typeof Linking.openURL>;
+  const renderer = await renderApp();
+  await openFundedDetail(renderer);
+  await pressButton(renderer, 'Send the contract link');
+  await pressButton(renderer, 'Share by WhatsApp');
+  await pressButton(renderer, 'Create link');
+
+  await ReactTestRenderer.act(() => {
+    pressableWithLabel(renderer, 'Open WhatsApp')!.props.onPress();
+  });
+  expect(isWorking(renderer, 'Open WhatsApp')).toBe(true);
+  // A second tap while the app is being opened is ignored.
+  await ReactTestRenderer.act(() => {
+    pressableWithLabel(renderer, 'Open WhatsApp')!.props.onPress();
+  });
+  await settleWorkingAction();
+
+  expect(isWorking(renderer, 'Open WhatsApp')).toBe(false);
+  expect(openURL).toHaveBeenCalledTimes(1);
+  openURL.mockRestore();
+});
+
 test('a payment waiting on the API keeps its button working until the answer arrives', async () => {
   const renderer = await renderApp();
   await login(renderer);
