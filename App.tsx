@@ -493,6 +493,7 @@ function AppContent() {
       downloadReceiptPdf(transaction, title),
     notice: receiptNotice,
     saving: receiptSaving,
+    notify: (message: string) => setReceiptNotice(message),
   };
 
   let content: ReactNode;
@@ -1384,12 +1385,13 @@ function AppContent() {
           rows={[
             ['Amount to add', `TZS ${amountText(depositAmount)}`],
             ['Fee', 'TZS 0'],
-            [
-              'Coming from',
-              depositProvider !== null
-                ? `${depositProvider.name} · ${formatMsisdn(depositNumber)}`
-                : 'Mobile wallet',
-            ],
+            depositProvider !== null
+              ? [
+                  'Coming from',
+                  depositNumber.trim() === '' ? 'your wallet' : formatMsisdn(depositNumber),
+                  { logo: depositProvider.logo, name: depositProvider.name },
+                ]
+              : ['Coming from', 'Mobile wallet'],
             ['Wallet after this', `TZS ${(balance + (Number(depositAmount.replace(/\D/g, '')) || 0)).toLocaleString('en-US')}`],
           ]}
         />
@@ -3212,32 +3214,60 @@ function InfoBanner({
   );
 }
 
+/**
+ * A summary row: label, value, and an optional brand mark to show in place of naming the operator.
+ * The third slot is optional rather than a union of two tuple shapes, because `row.length > 2` does
+ * not narrow a union - TypeScript still reports `row[2]` as possibly undefined.
+ */
+type SummaryMark = { logo: number; name: string };
+type SummaryRow = [string, string, SummaryMark?];
+
 function SummaryLine({
   label,
   value,
   strong,
+  logo,
+  logoName,
 }: {
   label: string;
   value: string;
   strong?: boolean;
+  logo?: number;
+  logoName?: string;
 }) {
   return (
     <View style={[styles.summaryLine, strong && styles.summaryLineStrong]}>
       <Text style={[styles.summaryLabel, strong && styles.summaryStrong]}>{label}</Text>
-      <Text style={[styles.summaryValue, strong && styles.summaryStrong]}>{value}</Text>
+      <View style={styles.summaryValueGroup}>
+        {/* A brand mark beats the operator's name here: the row is about which wallet, and the logo
+            is what the user matched on the previous screen. The name stays as the accessible label,
+            because a screen reader cannot see a logo. */}
+        {logo !== undefined ? (
+          <Image
+            accessibilityLabel={`${logoName} logo`}
+            resizeMode="contain"
+            source={logo}
+            style={styles.summaryLogo}
+            testID="summary-logo"
+          />
+        ) : null}
+        <Text style={[styles.summaryValue, strong && styles.summaryStrong]}>{value}</Text>
+      </View>
     </View>
   );
 }
 
-function SummaryCard({ rows }: { rows: Array<[string, string]> }) {
+function SummaryCard({ rows }: { rows: SummaryRow[] }) {
   return (
     <View style={styles.summaryCard}>
-      {rows.map(([label, value], index) => (
+      {rows.map((row, index) => (
         <SummaryLine
-          key={`${label}-${index}`}
-          label={label}
-          value={value}
+          key={`${row[0]}-${index}`}
+          label={row[0]}
+          value={row[1]}
           strong={index === rows.length - 1}
+          logo={row[2]?.logo}
+          logoName={row[2]?.name}
         />
       ))}
     </View>
@@ -5149,11 +5179,36 @@ function receiptRows(transaction: Transaction): Array<[string, string]> {
  * same redacted rows as the share text and the same not-proof-of-payment line, rather than the raw
  * ledger. Only the phone sees the unredacted record.
  */
+/** The kicker is what the entry is, taken from the ledger's own kind - not from the heading. */
+function receiptKindLabel(transaction: Transaction): string {
+  switch (transaction.kind) {
+    case 'deposit':
+      return 'WALLET TOP-UP';
+    case 'bill':
+      return 'BILL PAYMENT';
+    case 'withdrawal':
+      return 'WITHDRAWAL';
+    case 'received':
+      return 'MONEY RECEIVED';
+    default:
+      return 'TRANSFER';
+  }
+}
+
 function receiptPdfData(transaction: Transaction, title: string): ReceiptPdfData {
   return {
     title,
-    amount: `TZS ${transaction.amount.toLocaleString('en-US')}`,
+    kindLabel: receiptKindLabel(transaction),
+    // Split so the document can set "TZS" at 11pt and the figure at 27pt, the way an invoice does.
+    currency: 'TZS',
+    amount: transaction.amount.toLocaleString('en-US'),
     caption: redactForOutbound(transaction.title),
+    statusTone:
+      transaction.status === 'Completed'
+        ? 'success'
+        : transaction.status === 'Pending'
+          ? 'warning'
+          : 'danger',
     status: transaction.status,
     rows: receiptRows(transaction).map(
       ([label, value]) => [label, redactForOutbound(value)] as [string, string],
@@ -5238,15 +5293,41 @@ function transactionReceiptPage(
     download: (transaction: Transaction, title: string) => void;
     notice: string;
     saving: boolean;
+    /** The receipt page is not a component, so it cannot call the setter directly. */
+    notify: (message: string) => void;
   },
 ) {
-  const share = () => {
-    Share.share({
-      title: 'AirLipa payment receipt',
-      message: receiptShareText(transaction, title),
-    }).catch(() => {
-      // Rejected when the platform has nothing that can take the sheet. The absence of a sheet is
-      // already the message; a crash dialog over it would be worse.
+  /**
+   * Share the receipt as the PDF document, with the text form only as a fallback.
+   *
+   * A receipt the user forwards is evidence they want to keep, so the artefact that goes out is the
+   * same one Download produces. The file is written to the cache directory rather than documents: it
+   * is a transient payload for the sheet, not something to file.
+   *
+   * The two failure modes are kept apart deliberately. A failed *write* means there is no document to
+   * attach, so the text receipt is offered instead. A rejected *chooser* is the user backing out of
+   * the sheet (or a device with nothing that takes a PDF), and the file is on disk either way - the
+   * wrong response there is a second, unasked-for share.
+   */
+  const share = async () => {
+    const fileName = receiptPdfFileName(transaction.id);
+    const directory =
+      BlobUtil.fs.dirs.CacheDir === '' ? BlobUtil.fs.dirs.DocumentDir : BlobUtil.fs.dirs.CacheDir;
+    const path = `${directory.replace(/\/$/, '')}/${fileName}`;
+    try {
+      await BlobUtil.fs.writeFile(path, buildReceiptPdfBytes(receiptPdfData(transaction, title)), 'ascii');
+    } catch {
+      actions.notify('The PDF could not be prepared, so the receipt was shared as text.');
+      Share.share({
+        title: 'AirLipa payment receipt',
+        message: receiptShareText(transaction, title),
+      }).catch(() => {
+        // Nothing can take the sheet on this platform; the notice already explains the state.
+      });
+      return;
+    }
+    await BlobUtil.open.chooser(path, { mime: 'application/pdf', title: 'Share receipt' }).catch(() => {
+      actions.notify(`${fileName} is ready whenever you want to share it.`);
     });
   };
   const statusTone =
@@ -5960,6 +6041,17 @@ const styles = StyleSheet.create({
     flex: 1,
     color: colors.muted,
     fontSize: 12,
+  },
+  summaryValueGroup: {
+    alignItems: 'center',
+    flex: 1,
+    flexDirection: 'row',
+    gap: 8,
+    justifyContent: 'flex-end',
+  },
+  summaryLogo: {
+    height: 22,
+    width: 22,
   },
   summaryValue: {
     flex: 1,
