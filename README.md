@@ -60,12 +60,34 @@ Dependencies added by this app's features:
 | `qrcode-generator` | Encodes the agreement share link as a QR matrix | No — zero-dependency pure JS (MIT) |
 | `lucide-react-native` | Interface icons (ISC) | Indirectly, through the next row |
 | `react-native-svg` | Renders those icons | **Yes** — autolinked, needs a rebuild |
+| `react-native-blob-util` | Writes the receipt PDF to the device | **Yes** — autolinked, needs a rebuild |
 
 QR codes are still rendered from a `data:image/png;base64,` URI built by
 `src/protectedPayment/qr.ts`; that path deliberately avoids SVG and was not changed when the icons
 moved to Lucide.
 
-Because `react-native-svg` is autolinked native code, this branch needs a **rebuild**, not a Metro
+### Payment receipts
+
+Every payment receipt screen can be shared as text and downloaded as a PDF. The PDF is produced by
+`src/receiptPdf.ts`, which writes the page itself — header text, Helvetica metrics, object table and
+xref — so the app carries no PDF library. That module is pure functions over strings and byte arrays,
+which means Jest asserts the actual file: header, `%%EOF`, `/Length` honesty, and that every xref
+offset lands on the object it claims. A generated sample parses cleanly under `pypdf`.
+
+React Native core has no file system, so writing those bytes needs `react-native-blob-util`. The file
+is written to the app's own documents directory, which requires no runtime permission on either
+platform, and then handed to the system viewer. **A device with no PDF app still gets the file**: the
+save message reports success and the failed open is deliberately silent, because the two failures mean
+different things to the user.
+
+A receipt is the one screen that shows everything the ledger holds, so its *outbound* copy is where the
+payload rules (`src/protectedPayment/share.ts`, PD-02/PD-03/NOTIF-04) actually bite: institution names
+are replaced with "a partner institution" and runs of nine or more digits are masked before either the
+share text or the PDF is produced, and the approved not-proof-of-payment line is appended. The screen
+keeps the full record. `assertSharePayloadSafe` is called at send time, so a future ledger field that
+carries something forbidden fails in development instead of shipping.
+
+Because `react-native-svg` and `react-native-blob-util` are autolinked native code, this branch needs a **rebuild**, not a Metro
 reload:
 
 ```sh

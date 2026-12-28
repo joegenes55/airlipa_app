@@ -6,7 +6,8 @@ import fs from 'fs';
 import path from 'path';
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { Image, Linking, ScrollView, Text } from 'react-native';
+import { Image, Linking, ScrollView, Share, Text } from 'react-native';
+import BlobUtil from 'react-native-blob-util';
 import { DISCLAIMERS, assertSharePayloadSafe } from '../src/protectedPayment/share';
 import App, { ICONS } from '../App';
 
@@ -35,6 +36,34 @@ async function pressButton(
   await ReactTestRenderer.act(() => {
     button!.props.onPress();
   });
+}
+
+/** Press a control and let the async work it starts finish, so a handler's state lands. */
+async function pressAndSettle(
+  renderer: ReactTestRenderer.ReactTestRenderer,
+  label: string,
+) {
+  const button = renderer.root
+    .findAllByProps({ accessibilityLabel: label })
+    .find(node => typeof node.props.onPress === 'function');
+  expect(button).toBeDefined();
+  await ReactTestRenderer.act(async () => {
+    button!.props.onPress();
+    for (let tick = 0; tick < 12; tick += 1) {
+      await Promise.resolve();
+    }
+  });
+}
+
+/** All the way through a transfer, to the receipt. */
+async function toTransferReceipt(renderer: ReactTestRenderer.ReactTestRenderer) {
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await pressButton(renderer, 'Continue');
+  await pressButton(renderer, 'Review transfer');
+  await pressButton(renderer, 'Continue to confirmation');
+  await pressButton(renderer, 'Send TZS 75,000');
+  expect(showsText(renderer, 'Transfer successful')).toBe(true);
 }
 
 async function setField(
@@ -299,6 +328,180 @@ test('the review step is a summary and a button, with nothing between them', asy
   await pressButton(renderer, 'Continue');
   expect(showsText(renderer, 'Code Verification')).toBe(true);
   expect(containsText(renderer, '3 / 3 · CODE VERIFICATION')).toBe(true);
+});
+
+test('the payment receipt reads as a slip and can be shared', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await pressButton(renderer, 'Continue');
+  await pressButton(renderer, 'Review transfer');
+  await pressButton(renderer, 'Continue to confirmation');
+  await pressButton(renderer, 'Send TZS 75,000');
+  expect(showsText(renderer, 'Transfer successful')).toBe(true);
+
+  expect(hostNodes(renderer, 'receipt-card').length).toBe(1);
+  expect(hostNodes(renderer, 'receipt-tear').length).toBe(1);
+  // Rows are labelled by what actually happened, instead of one generic "Description".
+  expect(containsText(renderer, 'Sent to')).toBe(true);
+  expect(containsText(renderer, 'Destination')).toBe(true);
+  expect(containsText(renderer, 'Asha Mushi')).toBe(true);
+  expect(containsText(renderer, 'Description')).toBe(false);
+  // A receipt records a reference and a real instant, not the activity list's "Just now".
+  expect(hostNodes(renderer, 'receipt-reference').length).toBe(1);
+  expect(containsText(renderer, ' at ')).toBe(true);
+  expect(containsText(renderer, 'Just now')).toBe(false);
+  // The seal is an icon now, not a raw tick character rendered in whatever the device font is.
+  expect(showsText(renderer, '\u2713')).toBe(false);
+
+  const shareSpy = jest
+    .spyOn(Share, 'share')
+    .mockImplementation(
+      (() => Promise.resolve({ action: 'sharedAction' })) as unknown as typeof Share.share,
+    );
+  await pressButton(renderer, 'Share receipt');
+  expect(shareSpy).toHaveBeenCalledTimes(1);
+  const payload = shareSpy.mock.calls[0][0] as unknown as { title: string; message: string };
+  expect(payload.title).toBe('AirLipa payment receipt');
+  expect(payload.message).toContain('TZS 75,000');
+  expect(payload.message).toContain('Sent to: Asha Mushi');
+  expect(payload.message).toContain('Status: Completed');
+  expect(payload.message).toContain('Reference: TX-');
+  shareSpy.mockRestore();
+});
+
+// The auto-applied mock is a module singleton, so its call history has to be reset per test or the
+// counts below measure the whole file instead of the one interaction under test.
+beforeEach(() => {
+  (BlobUtil.fs.writeFile as unknown as jest.Mock).mockClear();
+  (BlobUtil.open.file as unknown as jest.Mock).mockClear();
+});
+
+/**
+ * `react-native-blob-util` has no native side under Jest, so the root __mocks__ entry stands in.
+ * These cover the app's half of the contract: what bytes it asks to write, where they go, and what it
+ * tells the user afterwards.
+ */
+test('the receipt downloads a PDF and reports where it went', async () => {
+  const renderer = await renderApp();
+  await toTransferReceipt(renderer);
+
+  expect(hostNodes(renderer, 'receipt-download').length).toBe(1);
+  const write = BlobUtil.fs.writeFile as unknown as jest.Mock;
+  const open = BlobUtil.open.file as unknown as jest.Mock;
+  expect(write).not.toHaveBeenCalled();
+
+  await pressAndSettle(renderer, 'Download receipt as PDF');
+
+  expect(write).toHaveBeenCalledTimes(1);
+  const [target, bytes, encoding] = write.mock.calls[0];
+  expect(String(target)).toMatch(/\/receipt-TX-\d+\.pdf$/);
+  expect(encoding).toBe('ascii');
+  // Real PDF bytes, not a text file with a .pdf name on it.
+  expect(Array.isArray(bytes)).toBe(true);
+  expect(String.fromCharCode(...(bytes as number[]).slice(0, 8))).toBe('%PDF-1.4');
+  expect((bytes as number[]).every(byte => byte >= 0 && byte <= 255)).toBe(true);
+  // The document is handed to a viewer once it is on disk.
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(open.mock.calls[0][0]).toBe(target);
+  expect(containsText(renderer, 'saved to your files')).toBe(true);
+});
+
+test('the download still counts when nothing on the device opens PDFs', async () => {
+  const renderer = await renderApp();
+  await toTransferReceipt(renderer);
+  // The platform rejects the open both when there is no viewer and when the user backs out of the
+  // sheet. Neither one un-writes the file, so the message must not claim a failure.
+  (BlobUtil.open.file as unknown as jest.Mock).mockImplementationOnce(() =>
+    Promise.reject(new Error('ENOAPP')),
+  );
+
+  await pressAndSettle(renderer, 'Download receipt as PDF');
+
+  expect(BlobUtil.fs.writeFile).toHaveBeenCalledTimes(1);
+  expect(containsText(renderer, 'saved to your files')).toBe(true);
+  expect(containsText(renderer, 'could not be saved')).toBe(false);
+});
+
+test('a write that fails says so instead of claiming a file exists', async () => {
+  const renderer = await renderApp();
+  await toTransferReceipt(renderer);
+  (BlobUtil.fs.writeFile as unknown as jest.Mock).mockImplementationOnce(() =>
+    Promise.reject(new Error('EACCES')),
+  );
+
+  await pressAndSettle(renderer, 'Download receipt as PDF');
+
+  expect(containsText(renderer, 'could not be saved')).toBe(true);
+  expect(containsText(renderer, 'saved to your files')).toBe(false);
+  // Share is unaffected: the receipt can still leave the app as text.
+  expect(hostNodes(renderer, 'receipt-share').length).toBe(1);
+});
+
+test('the receipt cannot leave the app holding what the payload rules forbid', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  // A recipient typed as an MSISDN is what PD-03 is about: the field asks for a name, and users put
+  // numbers in fields.
+  await setField(renderer, 'Recipient full name', '0754000111');
+  await pressButton(renderer, 'Continue');
+  await pressButton(renderer, 'Review transfer');
+  await pressButton(renderer, 'Continue to confirmation');
+  await pressButton(renderer, 'Send TZS 75,000');
+
+  const shareSpy = jest
+    .spyOn(Share, 'share')
+    .mockImplementation(
+      (() => Promise.resolve({ action: 'sharedAction' })) as unknown as typeof Share.share,
+    );
+  await pressButton(renderer, 'Share receipt');
+  const message = (shareSpy.mock.calls[0][0] as unknown as { message: string }).message;
+  shareSpy.mockRestore();
+
+  // PD-02: the destination bank is on the screen and not in the payload.
+  expect(containsText(renderer, 'NMB Bank')).toBe(true);
+  expect(message).not.toMatch(/\b(NMB|CRDB|NBC|TPB|AIRTEL|TIGO|VODACOM|HALOPESA)\b/i);
+  expect(message).toContain('a partner institution');
+  // PD-03: no run of nine or more digits survives into text that travels over chat.
+  expect(message).not.toMatch(/\+?\d{9,}/);
+  // NOTIF-04: the approved not-proof-of-payment line rides along.
+  expect(message).toContain(DISCLAIMERS.en);
+  // The whole gate, asserted with the app's own validator rather than a second copy of its rules.
+  expect(() => assertSharePayloadSafe({ text: message, uri: '', language: 'en' })).not.toThrow();
+});
+
+test('the downloaded PDF carries the redacted record too', async () => {
+  const renderer = await renderApp();
+  await toTransferReceipt(renderer);
+  await pressAndSettle(renderer, 'Download receipt as PDF');
+
+  const write = BlobUtil.fs.writeFile as unknown as jest.Mock;
+  const pdf = String.fromCharCode(...(write.mock.calls[0][1] as number[]));
+  expect(pdf.startsWith('%PDF-1.4')).toBe(true);
+  expect(pdf).not.toMatch(/NMB|CRDB|NBC|TPB|AIRTEL|TIGO|VODACOM|HALOPESA/i);
+  expect(pdf).toContain('a partner institution');
+  expect(pdf).toContain(DISCLAIMERS.en);
+});
+
+test('a top-up receipt names the wallet the money came from', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Add money');
+  await pressButton(renderer, 'M-PESA');
+  await setField(renderer, 'M-PESA number', '0754 000 111');
+  await pressButton(renderer, 'Continue');
+  await pressButton(renderer, 'Continue');
+  for (let index = 1; index <= 6; index += 1) {
+    await setField(renderer, `Top-up code digit ${index}`, '4');
+  }
+  await pressButton(renderer, 'Add TZS 50,000');
+  expect(showsText(renderer, 'Money added')).toBe(true);
+  expect(containsText(renderer, 'Top-up from')).toBe(true);
+  expect(containsText(renderer, 'Added to')).toBe(true);
+  expect(containsText(renderer, 'M-PESA')).toBe(true);
+  // Nothing the ledger does not carry: Transaction has no fee field, so no fee line is invented.
+  expect(containsText(renderer, 'Fee')).toBe(false);
 });
 
 test('the last top-up step verifies an OTP instead of asking for the app PIN', async () => {

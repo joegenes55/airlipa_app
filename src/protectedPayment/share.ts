@@ -314,6 +314,29 @@ export function smsSegmentCount(text: string): {
 export type PayloadViolation = { rule: string; detail: string };
 
 /**
+ * The institution and custody-route names PD-02 keeps out of outbound text.
+ *
+ * Exported because the receipt share path has to apply the same rule to whatever the ledger happens
+ * to hold, and a second copy of this list would drift from the validator it is supposed to agree with.
+ */
+export const INSTITUTION_TOKENS = /\b(NMB|CRDB|NBC|TPB|AIRTEL|TIGO|VODACOM|HALOPESA)\b/i;
+
+/** PD-03's shape, kept identical to the check in inspectSharePayload so redaction satisfies it. */
+export const EMBEDDED_PHONE = /\+?\d{9,}/g;
+
+/**
+ * Make ledger text safe to send: a row naming an institution becomes a neutral phrase (partial
+ * replacement would leave "your provider Money · Mobile wallet"), and any 9+ digit run - the shape a
+ * Tanzanian MSISDN takes - is masked rather than forwarded.
+ */
+export function redactForOutbound(value: string): string {
+  if (INSTITUTION_TOKENS.test(value)) {
+    return 'a partner institution';
+  }
+  return value.replace(EMBEDDED_PHONE, '••••••••');
+}
+
+/**
  * Compliance gate for anything that leaves the app. Called at send time so a template edit that
  * breaks a rule fails loudly instead of shipping silently.
  */
@@ -370,7 +393,7 @@ export function inspectSharePayload(payload: {
       detail: 'Party ids or destination account references must not appear in a share payload.',
     });
   }
-  if (/\b(NMB|CRDB|NBC|TPB|AIRTEL|TIGO|VODACOM|HALOPESA)\b/i.test(haystack)) {
+  if (INSTITUTION_TOKENS.test(haystack)) {
     violations.push({
       rule: 'PD-02',
       detail: 'Institution and custody-route names are not disclosed over chat channels.',
