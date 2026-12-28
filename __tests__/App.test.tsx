@@ -1145,7 +1145,36 @@ test('completes a bill payment and shows its receipt', async () => {
 // Protected Payment (escrow) integration — drives the real engine through the UI.
 // ---------------------------------------------------------------------------
 
-/** Drives the real engine from the UI to a funded agreement and stops on the detail screen. */
+/**
+ * The counterparty's side of an agreement lives on the link they are sent, so the tests drive the
+ * seller the way the product does: open the share sheet, create the link, then act from the preview
+ * the recipient would see. Nothing here presses a button on somebody else's behalf.
+ */
+async function actFromSharedLink(
+  renderer: ReactTestRenderer.ReactTestRenderer,
+  openShareLabel: string,
+  actions: Array<string | { field: string; value: string }>,
+) {
+  await pressButton(renderer, openShareLabel);
+  await pressButton(renderer, 'Create share link');
+  await pressButton(renderer, 'Preview what they see');
+  for (const action of actions) {
+    if (typeof action === 'string') {
+      await pressButton(renderer, action);
+    } else {
+      await setField(renderer, action.field, action.value);
+    }
+  }
+  await pressButton(renderer, 'Back to sharing');
+  await pressButton(renderer, 'Go back');
+}
+
+/**
+ * Drives the real engine from the UI to a funded agreement and stops on the detail screen.
+ *
+ * The four steps are the buyer's own: describe the deal, accept the terms, send the agreement so the
+ * seller can accept it from their phone, then pay. The seller's acceptance arrives through that link.
+ */
 async function openFundedDetail(
   renderer: ReactTestRenderer.ReactTestRenderer,
   amount = '120000',
@@ -1156,7 +1185,8 @@ async function openFundedDetail(
   await setField(renderer, 'Amount in Tanzanian shillings', amount);
   await pressButton(renderer, 'Review terms and fees');
   await pressButton(renderer, 'Accept terms as buyer');
-  await pressButton(renderer, 'Seller accepts too (demo)');
+  expect(containsText(renderer, 'Waiting for Amina Juma to accept')).toBe(true);
+  await actFromSharedLink(renderer, 'Send the agreement', ['Accept these terms']);
   await pressButton(renderer, `Pay TZS ${Number(amount).toLocaleString('en-US')}`);
 }
 
@@ -1194,10 +1224,22 @@ test('walks a protected payment from draft to funded through the UI', async () =
   expect(showsText(renderer, 'Check the terms before you accept')).toBe(true);
   expect(showsText(renderer, 'Seller receives')).toBe(true);
 
+  // The buyer accepts their side only. The seller's acceptance is theirs to give, so the screen
+  // waits instead of offering a button that signs on their behalf.
   await pressButton(renderer, 'Accept terms as buyer');
-  await pressButton(renderer, 'Seller accepts too (demo)');
-  expect(showsText(renderer, 'Pay through the licensed partner')).toBe(true);
+  expect(containsText(renderer, 'Waiting for Amina Juma to accept')).toBe(true);
+  expect(hasButton(renderer, 'Accept these terms')).toBe(false);
 
+  // The seller accepts from the link the buyer sends them.
+  await pressButton(renderer, 'Send the agreement');
+  await pressButton(renderer, 'Create share link');
+  await pressButton(renderer, 'Preview what they see');
+  expect(containsText(renderer, 'You are viewing this as the seller')).toBe(true);
+  await pressButton(renderer, 'Accept these terms');
+  await pressButton(renderer, 'Back to sharing');
+  await pressButton(renderer, 'Go back');
+
+  expect(hasButton(renderer, 'Pay TZS 250,000')).toBe(true);
   await pressButton(renderer, 'Pay TZS 250,000');
   // The aggregate advanced to FUNDED_PROTECTED and the rail reports the stage.
   expect(showsText(renderer, 'PROTECTED')).toBe(true);
@@ -1206,9 +1248,69 @@ test('walks a protected payment from draft to funded through the UI', async () =
   expect(
     showsText(renderer, 'TZS 250,000 is protected. Release it only when you confirm delivery.'),
   ).toBe(true);
+  // Nothing on this screen is a job for the seller or for our operations team.
+  expect(hasButton(renderer, 'Record verified delivery evidence')).toBe(false);
+  expect(hasButton(renderer, 'Settle and close the agreement')).toBe(false);
 });
 
-test('protects value, disputes it and records the freeze in the ledger', async () => {
+test('the seller dispatches and marks delivery from the link, and the buyer is told when it is their turn', async () => {
+  const renderer = await renderApp();
+  await openFundedDetail(renderer, '120000');
+
+  // Funded: the buyer's own screen waits, and says who it is waiting for.
+  expect(containsText(renderer, 'Waiting for Amina Juma to dispatch')).toBe(true);
+  expect(selectedDockAction(renderer)).toBe('Escrow');
+
+  // The seller marks dispatch and delivery from the same link.
+  await pressButton(renderer, 'Share this agreement');
+  await pressButton(renderer, 'Create share link');
+  await pressButton(renderer, 'Preview what they see');
+  await pressButton(renderer, 'Mark as dispatched');
+  expect(containsText(renderer, 'Courier tracking reference')).toBe(true);
+  await setField(renderer, 'Courier tracking reference', '88213');
+  await pressButton(renderer, 'Mark as delivered');
+  await pressButton(renderer, 'Back to sharing');
+  await pressButton(renderer, 'Go back');
+
+  // Delivery is verified, so the release is the buyer's decision again.
+  expect(showsText(renderer, 'CONFIRM')).toBe(true);
+  expect(hasButton(renderer, 'Confirm delivery and release TZS 120,000')).toBe(true);
+});
+
+test('confirming delivery releases the money and settles the agreement without ops buttons', async () => {
+  const renderer = await renderApp();
+  await openFundedDetail(renderer, '120000');
+  await actFromSharedLink(renderer, 'Share this agreement', [
+    'Mark as dispatched',
+    { field: 'Courier tracking reference', value: '88213' },
+    'Mark as delivered',
+  ]);
+
+  await pressButton(renderer, 'Confirm delivery and release TZS 120,000');
+
+  // The payout is the other side of the flow, so it completes on its own: no "certify", no "settle".
+  expect(showsText(renderer, 'SETTLED')).toBe(true);
+  expect(showsText(renderer, 'Settled and reconciled')).toBe(true);
+  expect(hasButton(renderer, 'Settle and close the agreement')).toBe(false);
+  expect(hasButton(renderer, 'Send payout instructions to the provider')).toBe(false);
+});
+
+test('the seller declining refunds the buyer and closes the agreement', async () => {
+  const renderer = await renderApp();
+  await openFundedDetail(renderer, '120000');
+  await actFromSharedLink(renderer, 'Share this agreement', [
+    'I cannot fulfil this — refund the buyer',
+  ]);
+
+  // The refund is a committed outcome like any release, so it is paid out and closed without asking
+  // anyone to press "provider confirms" or "settle".
+  expect(showsText(renderer, 'SETTLED')).toBe(true);
+  expect(containsText(renderer, 'BACK TO YOU')).toBe(true);
+  expect(containsText(renderer, '120,000')).toBe(true);
+  expect(hasButton(renderer, 'Return the late payment on the original route')).toBe(false);
+});
+
+test('a dispute freezes the money and shows the case instead of a ledger', async () => {
   const renderer = await renderApp();
   await login(renderer);
   await pressButton(renderer, 'See escrow payments');
@@ -1216,27 +1318,45 @@ test('protects value, disputes it and records the freeze in the ledger', async (
   await setField(renderer, 'Amount in Tanzanian shillings', '120000');
   await pressButton(renderer, 'Review terms and fees');
   await pressButton(renderer, 'Accept terms as buyer');
-  await pressButton(renderer, 'Seller accepts too (demo)');
+  await actFromSharedLink(renderer, 'Send the agreement', ['Accept these terms']);
   await pressButton(renderer, 'Pay TZS 120,000');
-  await pressButton(renderer, 'Seller has started fulfilment');
-  await pressButton(renderer, 'Record verified delivery evidence');
+  await actFromSharedLink(renderer, 'Share this agreement', [
+    'Mark as dispatched',
+    { field: 'Courier tracking reference', value: '88213' },
+    'Mark as delivered',
+  ]);
   expect(showsText(renderer, 'CONFIRM')).toBe(true);
+
   await pressButton(renderer, 'Something is wrong — raise a dispute');
   await pressButton(renderer, 'Freeze the money and open a dispute');
 
-  // The freeze is a real ledger entry, not just a badge.
+  // The freeze is a real engine state and the case is what the buyer sees.
   expect(showsText(renderer, 'DISPUTED')).toBe(true);
   expect(containsText(renderer, 'DSP-')).toBe(true);
   expect(containsText(renderer, ' frozen')).toBe(true);
   expect(containsText(renderer, '120,000')).toBe(true);
-  await pressButton(renderer, 'Open ledger and audit trail');
-  expect(showsText(renderer, 'DISPUTE_FREEZE')).toBe(true);
-  // The audit trail carries the exact aggregate state names from §6.3.3.
-  expect(containsText(renderer, 'DISPUTE_FROZEN')).toBe(true);
-  expect(containsText(renderer, 'AWAITING_ACCEPTANCE')).toBe(true);
-  // Funding and freeze journals both exist, and the ledger stays balanced.
-  expect(showsText(renderer, 'FUNDING_CONFIRMED')).toBe(true);
-  expect(containsText(renderer, '2500')).toBe(true);
+  // Analysis is not a customer button, and the ledger is not a customer screen.
+  expect(hasButton(renderer, 'Assign an independent analyst')).toBe(false);
+  expect(hasButton(renderer, 'Open ledger and audit trail')).toBe(false);
+  expect(containsText(renderer, 'Double-entry journals')).toBe(false);
+});
+
+test('the escrow screens carry no demo labels and no operator controls', async () => {
+  const renderer = await renderApp();
+  await openFundedDetail(renderer, '120000');
+
+  // Nothing on the buyer's side is labelled as a demonstration or as somebody else's job.
+  const demoWording = renderedTextsOutsideDock(renderer).filter(text =>
+    /\(demo\)|simulate|seller view|assign an independent analyst|payout instructions|custody statement/i.test(
+      text,
+    ),
+  );
+  expect(demoWording).toEqual([]);
+  // The ledger screen is gone from the product, not merely hidden behind a button.
+  expect(hasButton(renderer, 'Open ledger and audit trail')).toBe(false);
+  expect(containsText(renderer, 'Where every shilling came from')).toBe(false);
+  // So is the legal footer that told the customer this was pre-approval.
+  expect(containsText(renderer, 'pending final regulatory approval')).toBe(false);
 });
 
 test('surfaces a rejection instead of silently ignoring an illegal transition', async () => {
@@ -1347,11 +1467,17 @@ test('a revoked link stops resolving in the recipient preview', async () => {
   await pressButton(renderer, 'Create share link');
   await pressButton(renderer, 'Preview what they see');
   expect(containsText(renderer, 'Protected payment PP-')).toBe(true);
-  // A viewer sees the live state, not whatever state the link was created in.
-  expect(containsText(renderer, 'sha256')).toBe(true);
+  // A viewer sees the live state, not whatever state the link was created in: the snapshot
+  // fingerprint is printed from the record, without the "sha256 SHA256:" stutter it used to have.
+  expect(containsText(renderer, 'TERMS SNAPSHOT')).toBe(true);
+  expect(containsText(renderer, 'SHA256:')).toBe(true);
 
   await pressButton(renderer, 'Back to sharing');
-  await pressButton(renderer, 'Revoke QR link');
+  // The agreement has the seller's link and this one; revoke both, then preview the newest.
+  while (hasButton(renderer, 'Revoke QR link')) {
+    await pressButton(renderer, 'Revoke QR link');
+  }
+  expect(containsText(renderer, 'ACTIVE')).toBe(false);
   await pressButton(renderer, 'Preview what they see');
   expect(containsText(renderer, 'withdrawn by the person who sent it')).toBe(true);
 });

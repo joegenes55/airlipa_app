@@ -77,12 +77,10 @@ import {
   smsSegmentCount,
   TTL_CHOICES,
   BUYER,
-  CHART_OF_ACCOUNTS,
 } from './src/protectedPayment';
 import type {
   AggregateState,
   Dimensions,
-  JournalHeader,
   ProtectedPayment,
   ShareChannel,
   ShareGrant,
@@ -124,7 +122,6 @@ type Screen =
   | 'escrow-review'
   | 'escrow-active'
   | 'escrow-dispute'
-  | 'escrow-ledger'
   | 'escrow-share'
   | 'escrow-verify'
   | 'security'
@@ -341,10 +338,12 @@ function AppContent() {
   const [engineMessage, setEngineMessage] = useState('');
   const [activePpId, setActivePpId] = useState<string | null>(null);
   const [previewToken, setPreviewToken] = useState('');
+  /** Courier reference the seller types on the shared link before marking an order delivered. */
+  const [courierRef, setCourierRef] = useState('');
   const [shareSheet, setShareSheet] = useState<ShareSheetState>({
     channel: 'QR',
     ttlSeconds: 86_400,
-    scope: 'VIEW_TERMS',
+    scope: 'VIEW_AND_FULFIL',
     language: 'en',
     phone: '',
     issued: null,
@@ -359,15 +358,42 @@ function AppContent() {
   const bump = () => setPpTick(tick => tick + 1);
   const activePp = activePpId === null ? undefined : engine.get(activePpId);
 
+  /**
+   * Rejections are written for the log, not for a customer: they cite the section of the
+   * architecture document that produced the rule. The engine keeps those references because they are
+   * what an auditor needs; the screen strips them, so a buyer who hits a blocked release reads a
+   * sentence rather than a citation.
+   */
+  const customerCopy = (message: string) =>
+    message
+      .replace(/\s*\(\s*(?:§|UC-|PD-|FR-|NOTIF-)[^)]*\)/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
   /** Every action funnels through the command pipeline and surfaces the rejection. */
   const runPp = (label: string, outcome: { ok: boolean; rejection?: { message?: string } }) => {
     if (!outcome.ok) {
-      setEngineMessage(outcome.rejection?.message ?? `${label} was rejected.`);
+      setEngineMessage(
+        customerCopy(outcome.rejection?.message ?? `${label} was rejected.`),
+      );
     } else {
       setEngineMessage('');
     }
     bump();
     return outcome.ok;
+  };
+
+  /**
+   * Open the share sheet on the scope that lets the seller act.
+   *
+   * The buyer's side of an agreement is the money; the seller's side is accepting, dispatching and
+   * adding courier details, and they do it from the link rather than from a button on someone else's
+   * screen. Every entry point that is about "send this to the seller" therefore starts on that
+   * scope, and the sheet still lets the buyer narrow it to read-only.
+   */
+  const openAgreementShare = (scope: ShareScope = 'VIEW_AND_FULFIL') => {
+    setShareSheet(current => ({ ...current, scope, issued: null, note: '' }));
+    setScreen('escrow-share');
   };
 
   useEffect(() => {
@@ -412,7 +438,6 @@ function AppContent() {
       'escrow-review': 'escrow-terms',
       'escrow-active': 'escrow',
       'escrow-dispute': 'escrow-active',
-      'escrow-ledger': 'escrow-active',
       'escrow-share': 'escrow-active',
       'escrow-verify': 'escrow-share',
       security: 'profile',
@@ -2203,7 +2228,7 @@ function AppContent() {
         <StepLabel step="1" total="3" label="Describe the deal" />
         <Text style={styles.pageTitle}>What are you paying for?</Text>
         <Text style={styles.mutedText}>
-          We record these details immutably. Both sides must accept the same version.
+          We record these details exactly as you enter them. Both sides accept the same version.
         </Text>
         <Field
           label="Item or service"
@@ -2265,6 +2290,8 @@ function AppContent() {
     );
   } else if (screen === 'escrow-terms') {
     const fees = activePp ? engine.feeBreakdown(activePp.escrowId) : null;
+    const buyerAccepted =
+      activePp?.terms.termsAcceptance.some(a => a.party === 'BUYER') ?? false;
     content = page(
       'TERMS AND FEES',
       <>
@@ -2315,47 +2342,53 @@ function AppContent() {
                 {engineMessage}
               </Text>
             )}
-            <PrimaryButton
-              title="Accept terms as buyer"
-              onPress={() => {
-                const current = engine.get(activePp.escrowId)!;
-                runPp(
-                  'accept terms',
-                  engine.recordAcceptance({
-                    protectedPaymentId: current.escrowId,
-                    actor: buyerActor,
-                    party: 'BUYER',
-                    channel: 'APP',
-                    language: 'en',
-                    deviceOrSessionEvidence: 'device:airlipa-app',
-                  }),
-                );
-                // Only move on once both parties have accepted the same version.
-                if (engine.get(current.escrowId)!.state === 'PAYMENT_PENDING') {
-                  setScreen('escrow-review');
-                }
-              }}
-            />
-            <SecondaryButton
-              title="Seller accepts too (demo)"
-              onPress={() => {
-                const current = engine.get(activePp.escrowId)!;
-                runPp(
-                  'seller acceptance',
-                  engine.recordAcceptance({
-                    protectedPaymentId: current.escrowId,
-                    actor: sellerActor,
-                    party: 'SELLER',
-                    channel: 'APP',
-                    language: 'en',
-                    deviceOrSessionEvidence: 'device:seller-app',
-                  }),
-                );
-                if (engine.get(current.escrowId)!.state === 'PAYMENT_PENDING') {
-                  setScreen('escrow-review');
-                }
-              }}
-            />
+            {/* The seller is a separate person with a separate phone. The buyer can only accept
+                their own side here; the counter-acceptance arrives when the seller opens the link
+                they were sent, which is what keeps the two signatures independent. */}
+            {buyerAccepted ? (
+              activePp.state === 'PAYMENT_PENDING' ? (
+                <>
+                  <InfoBanner
+                    title={`${escrowCounterparty} has accepted`}
+                    message={`Both sides have accepted version ${activePp.terms.version} of these terms. Nothing is charged until you pay.`}
+                  />
+                  <PrimaryButton
+                    title="Continue to payment"
+                    onPress={() => setScreen('escrow-review')}
+                  />
+                </>
+              ) : (
+                <>
+                  <InfoBanner
+                    title={`Waiting for ${escrowCounterparty} to accept`}
+                    message="Send the agreement link so the seller can read the same version and accept it from their own phone."
+                  />
+                  <PrimaryButton
+                    title="Send the agreement"
+                    onPress={() => openAgreementShare()}
+                  />
+                  <SecondaryButton title="Check again" onPress={bump} />
+                </>
+              )
+            ) : (
+              <PrimaryButton
+                title="Accept terms as buyer"
+                onPress={() => {
+                  const current = engine.get(activePp.escrowId)!;
+                  runPp(
+                    'accept terms',
+                    engine.recordAcceptance({
+                      protectedPaymentId: current.escrowId,
+                      actor: buyerActor,
+                      party: 'BUYER',
+                      channel: 'APP',
+                      language: 'en',
+                      deviceOrSessionEvidence: 'device:airlipa-app',
+                    }),
+                  );
+                }}
+              />
+            )}
           </>
         ) : (
           <EmptyState title="Nothing to show" message="Start an escrow payment first." />
@@ -2428,7 +2461,7 @@ function AppContent() {
             />
             <InfoBanner
               title="Why it may still say pending"
-              message="A payment is only protected after the provider confirms it and our ledger records it. A screenshot or SMS is never enough."
+              message="A payment is only protected once the provider confirms it and our records show the confirmation. A screenshot or SMS is never enough."
             />
           </>
         )}
@@ -2438,30 +2471,21 @@ function AppContent() {
               Both the buyer and the seller must accept the same terms version before any
               payment can be made.
             </Text>
-            <PrimaryButton
-              title={
-                activePp.terms.termsAcceptance.some(a => a.party === 'BUYER')
-                  ? 'Seller accepts too (demo)'
-                  : 'Accept terms as buyer'
-              }
-              onPress={() => {
-                const current = engine.get(activePp.escrowId)!;
-                const buyerAlready = current.terms.termsAcceptance.some(
-                  a => a.party === 'BUYER',
-                );
-                runPp(
-                  buyerAlready ? 'seller acceptance' : 'buyer acceptance',
-                  engine.recordAcceptance({
-                    protectedPaymentId: current.escrowId,
-                    actor: buyerAlready ? sellerActor : buyerActor,
-                    party: buyerAlready ? 'SELLER' : 'BUYER',
-                    channel: 'APP',
-                    language: 'en',
-                    deviceOrSessionEvidence: buyerAlready ? 'device:seller-app' : 'device:airlipa-app',
-                  }),
-                );
-              }}
-            />
+            {activePp.terms.termsAcceptance.some(a => a.party === 'BUYER') ? (
+              <>
+                <InfoBanner
+                  title={`Waiting for ${escrowCounterparty} to accept`}
+                  message="The seller accepts from the link you send them. This screen moves on by itself once they do."
+                />
+                <PrimaryButton
+                  title="Send the agreement"
+                  onPress={() => openAgreementShare()}
+                />
+                <SecondaryButton title="Check again" onPress={bump} />
+              </>
+            ) : (
+              <PrimaryButton title="Accept terms as buyer" onPress={() => setScreen('escrow-terms')} />
+            )}
           </>
         )}
       </>,
@@ -2480,7 +2504,16 @@ function AppContent() {
         <Text style={styles.ppFrozenNote}>
           Up to TZS {available.toLocaleString('en-US')} can be frozen.
         </Text>
-        <Field label="Reason" value={disputeReason} onChangeText={setDisputeReason} />
+        <View style={styles.disputeReasons}>
+          {DISPUTE_REASONS.map(reason => (
+            <FilterChip
+              key={reason.code}
+              label={reason.label}
+              selected={disputeReason === reason.code}
+              onPress={() => setDisputeReason(reason.code)}
+            />
+          ))}
+        </View>
         <Field
           label="What happened?"
           value={disputeDetail}
@@ -2499,15 +2532,16 @@ function AppContent() {
             if (!activePp) {
               return;
             }
-            const amount = Number(disputeReason.replace(/\D/g, '')) || available;
             if (
               runPp(
                 'open dispute',
                 engine.openDispute({
                   ...envelope(activePp, buyerActor, disputeDetail || 'buyer dispute'),
-                  reasonCode: disputeReason || 'NOT_AS_DESCRIBED',
+                  reasonCode: disputeReason,
                   description: disputeDetail,
-                  disputedAmount: Math.min(amount, available),
+                  // Pilot scope disputes the whole protected amount (§6.15); there is no slider
+                  // here pretending otherwise.
+                  disputedAmount: available,
                   evidenceRefs: ['app:buyer-statement'],
                 }),
               )
@@ -2518,7 +2552,7 @@ function AppContent() {
         />
         <InfoBanner
           title="What happens next"
-          message="You get a case reference. An analyst who is not you or the seller reviews the evidence, then decides refund, release or split."
+          message="We open a case for you and freeze the money. An analyst who is not you or the seller reviews the evidence, then decides whether to refund, release or split it."
         />
       </>,
       { onBack: goBack },
@@ -2531,6 +2565,7 @@ function AppContent() {
           engine={engine}
           sheet={shareSheet}
           onPatch={patch => setShareSheet(current => ({ ...current, ...patch }))}
+          onRefresh={bump}
           onBack={goBack}
           onPreview={token => {
             setPreviewToken(token);
@@ -2542,8 +2577,18 @@ function AppContent() {
       );
   } else if (screen === 'escrow-verify') {
     const shared = describeSharedAgreement(engine, previewToken);
+    // The link is the counterparty's screen, so this is where their side of the agreement is acted
+    // on: accepting the terms, dispatching, handing over a courier reference, or declining. The
+    // engine decides what is allowed (`canAccept`/`canFulfil`); the link only decides what is shown.
+    const linked =
+      shared.view === undefined
+        ? undefined
+        : engine.byHumanReference(shared.view.humanReference);
+    const viewerParty = shared.view?.counterpartyParty ?? 'SELLER';
+    const viewerActor = viewerParty === 'SELLER' ? sellerActor : buyerActor;
+    const openLinkActions = linked !== undefined && shared.view !== undefined;
     content = page(
-      'SHARED AGREEMENT',
+      shared.view?.counterpartyParty === 'SELLER' ? 'AGREEMENT LINK' : 'SHARED AGREEMENT',
       <>
         <Text style={styles.pageTitle}>
           {shared.view === undefined
@@ -2551,8 +2596,9 @@ function AppContent() {
             : `Protected payment ${shared.view.humanReference}`}
         </Text>
         <Text style={styles.mutedText}>
-          You are viewing a link someone shared with you. It shows the live record — reading it
-          changes nothing and pays no one.
+          {shared.view === undefined
+            ? 'You are viewing a link someone shared with you.'
+            : `You are viewing this as the ${viewerParty === 'SELLER' ? 'seller' : 'buyer'}. It shows the live record, so whatever you do here happens on the real agreement.`}
         </Text>
         {shared.status !== 'ACTIVE' && (
           <View style={styles.ppWarning}>
@@ -2565,7 +2611,7 @@ function AppContent() {
           <>
             <View style={styles.ppVerifyHeader}>
               <Text style={styles.ppVerifyKicker}>
-                {shared.view.currency} · {shared.view.state.replace(/_/g, ' ').toLowerCase()}
+                {shared.view.currency} · {shared.stateLabel?.toLowerCase() ?? 'agreement'}
               </Text>
               <Text style={styles.ppVerifyAmount}>
                 {shared.view.requiredAmount.toLocaleString('en-US')}
@@ -2585,9 +2631,11 @@ function AppContent() {
                   <Text style={styles.ppSummaryValue}>
                     {shared.view.canAccept
                       ? 'Accept'
-                      : shared.view.canDispute
-                        ? 'Raise a dispute'
-                        : 'Read only'}
+                      : shared.view.canFulfil
+                        ? 'Update the delivery'
+                        : shared.view.canDispute
+                          ? 'Raise a dispute'
+                          : 'Read only'}
                   </Text>
                 </View>
               </View>
@@ -2603,7 +2651,7 @@ function AppContent() {
               <View style={styles.ppSummaryItem}>
                 <Text style={styles.ppSummaryLabel}>TERMS SNAPSHOT</Text>
                 <Text style={styles.ppSummaryNote}>
-                  v{shared.view.termsVersion} · sha256 {shared.view.snapshotFingerprint}…
+                  v{shared.view.termsVersion} · {shared.view.snapshotFingerprint}
                 </Text>
               </View>
             </View>
@@ -2619,47 +2667,116 @@ function AppContent() {
               title="Not proof of payment"
               message="A shared link, message or screenshot is supporting information only. Money is protected when the licensed partner confirms it, and that is what this page reflects."
             />
+
+            {/* The counterparty's own actions. Each one is the same engine command the seller's
+                app would send; the link is simply how this app reaches them, so nobody has to
+                press a button on behalf of somebody else. */}
+            {openLinkActions && shared.view.canAccept && (
+              <>
+                <SectionHeading title="Your move" />
+                <Text style={styles.mutedText}>
+                  Accept the same version the buyer accepted. Nothing is charged to either of you
+                  until the buyer pays.
+                </Text>
+                <PrimaryButton
+                  title="Accept these terms"
+                  onPress={() =>
+                    runPp(
+                      'acceptance from the link',
+                      engine.recordAcceptance({
+                        protectedPaymentId: linked!.escrowId,
+                        actor: viewerActor,
+                        party: viewerParty,
+                        channel: 'WEB',
+                        language: 'en',
+                        deviceOrSessionEvidence: 'device:shared-link',
+                      }),
+                    )
+                  }
+                />
+              </>
+            )}
+
+            {openLinkActions && shared.view.canFulfil && shared.view.state === 'FUNDED_PROTECTED' && (
+              <>
+                <SectionHeading title="Your move" />
+                <Text style={styles.mutedText}>
+                  The buyer's money is protected. Tell us when the order is on its way — they can
+                  only release the money after delivery has been recorded.
+                </Text>
+                <PrimaryButton
+                  title="Mark as dispatched"
+                  onPress={() =>
+                    runPp(
+                      'dispatch from the link',
+                      engine.startFulfilment(
+                        envelope(linked!, sellerActor, 'seller dispatched from the link'),
+                      ),
+                    )
+                  }
+                />
+                <SecondaryButton
+                  title="I cannot fulfil this — refund the buyer"
+                  onPress={() => {
+                    const declined = runPp(
+                      'decline from the link',
+                      engine.sellerDeclines(
+                        envelope(linked!, sellerActor, 'seller cannot fulfil the order'),
+                      ),
+                    );
+                    // The refund is an outcome like any other: it still has to be paid out and
+                    // closed, and the buyer is waiting for it.
+                    if (declined) {
+                      completePayout(engine, linked!.escrowId, runPp);
+                    }
+                  }}
+                />
+              </>
+            )}
+
+            {openLinkActions && shared.view.canFulfil && shared.view.state === 'FULFILMENT_IN_PROGRESS' && (
+              <>
+                <SectionHeading title="Your move" />
+                <Text style={styles.mutedText}>
+                  Add the courier reference once the order is delivered. We record it against the
+                  agreement and ask the buyer to confirm.
+                </Text>
+                <Field
+                  label="Courier tracking reference"
+                  value={courierRef}
+                  onChangeText={setCourierRef}
+                  placeholder="e.g. NMB-COURIER-88213"
+                />
+                <PrimaryButton
+                  title="Mark as delivered"
+                  onPress={() => {
+                    const reference = courierRef.trim();
+                    if (reference === '') {
+                      setEngineMessage('Add the courier tracking reference first.');
+                      return;
+                    }
+                    runPp(
+                      'delivery from the link',
+                      engine.verifyDelivery({
+                        envelope: envelope(linked!, webhookActor, 'courier delivery record'),
+                        evidenceRef: `COURIER-${reference}`,
+                        evidenceSource: 'COURIER',
+                        reportedBy: 'INTEGRATED_SYSTEM',
+                      }),
+                    );
+                  }}
+                />
+              </>
+            )}
+
+            {engineMessage !== '' && (
+              <Text accessibilityRole="alert" style={styles.errorMessage}>
+                {engineMessage}
+              </Text>
+            )}
           </>
         )}
         <SecondaryButton title="Back to sharing" onPress={goBack} />
-      </>,
-      { onBack: goBack },
-    );
-  } else if (screen === 'escrow-ledger') {
-    content = page(
-      'LEDGER AND AUDIT',
-      <>
-        <Text style={styles.pageTitle}>Where every shilling came from</Text>
-        <Text style={styles.mutedText}>
-          This is the record behind agreement{' '}
-          {activePp?.humanReference ?? '—'}. Entries are immutable; corrections appear as
-          new linked entries.
-        </Text>
-        {activePp ? (
-          <>
-            <PpLedger
-              journals={engine.ledger.journalsFor(activePp.escrowId)}
-              balances={engine.ledger.balancesFor(activePp.escrowId).balances}
-            />
-            <SectionHeading title="Action history" />
-            {activePp.audit.map(event => (
-              <View key={event.eventId} style={styles.ppAuditRow}>
-                <Text style={styles.ppAuditAction}>{event.action}</Text>
-                <Text style={styles.ppAuditMeta}>
-                  {event.beforeState} → {event.afterState} · {event.actorRole}
-                </Text>
-                {event.reason ? (
-                  <Text style={styles.ppAuditReason}>{event.reason}</Text>
-                ) : null}
-                <Text style={styles.ppAuditRef}>
-                  {event.correlationId} · {event.at}
-                </Text>
-              </View>
-            ))}
-          </>
-        ) : (
-          <EmptyState title="No agreement selected" message="Open an agreement first." />
-        )}
       </>,
       { onBack: goBack },
     );
@@ -2669,12 +2786,10 @@ function AppContent() {
         payment={activePp}
         engine={engine}
         message={engineMessage}
-        onMessage={setEngineMessage}
         onAction={(label, outcome) => runPp(label, outcome)}
         onBack={goBack}
         onOpenDispute={() => setScreen('escrow-dispute')}
-        onOpenLedger={() => setScreen('escrow-ledger')}
-        onOpenShare={() => setScreen('escrow-share')}
+        onOpenShare={() => openAgreementShare()}
         onShow={reference => {
           setActivePpId(reference);
           bump();
@@ -4757,9 +4872,37 @@ const CHANNELS: Array<{ id: ShareChannel; label: string; hint: string }> = [
   { id: 'SMS', label: 'SMS', hint: 'Opens your messaging app with one segment' },
 ];
 
+/**
+ * What the recipient of a link may do with it.
+ *
+ * `VIEW_AND_FULFIL` is the seller's side: accept the terms, mark the order dispatched, add a courier
+ * reference or decline. It is the default when the buyer sends the agreement, because a read-only
+ * link leaves the seller with nothing to press and the agreement with no way forward.
+ */
+/**
+ * Dispute reasons as a customer reads them, mapped onto the reason codes the engine records.
+ *
+ * The code is what the case carries; the label is what the buyer picks. A free-text field here used
+ * to open the case with whatever was typed (or with a raw code), which is neither a usable answer
+ * nor a reportable one.
+ */
+const DISPUTE_REASONS: Array<{ code: string; label: string }> = [
+  { code: 'NOT_AS_DESCRIBED', label: 'Not as described' },
+  { code: 'NEVER_ARRIVED', label: 'Never arrived' },
+  { code: 'DAMAGED', label: 'Damaged' },
+  { code: 'WRONG_ITEM', label: 'Wrong item' },
+  { code: 'OTHER', label: 'Something else' },
+];
+
+/** Human label for a stored reason code, falling back to the code itself so nothing is invented. */
+function disputeReasonLabel(code: string): string {
+  return DISPUTE_REASONS.find(reason => reason.code === code)?.label ?? code;
+}
+
 const SCOPES: Array<{ id: ShareScope; label: string }> = [
   { id: 'VIEW_TERMS', label: 'Read only' },
   { id: 'VIEW_AND_ACCEPT', label: 'Can accept' },
+  { id: 'VIEW_AND_FULFIL', label: 'Can accept + update' },
   { id: 'VIEW_AND_DISPUTE', label: 'Can dispute' },
 ];
 
@@ -4793,6 +4936,7 @@ function AgreementShare({
   engine,
   sheet,
   onPatch,
+  onRefresh,
   onBack,
   onPreview,
 }: {
@@ -4800,6 +4944,8 @@ function AgreementShare({
   engine: ProtectedPaymentEngine;
   sheet: ShareSheetState;
   onPatch: (patch: Partial<ShareSheetState>) => void;
+  /** Re-read the aggregate after a command the sheet issues itself, so the list cannot go stale. */
+  onRefresh: () => void;
   onBack: () => void;
   onPreview: (token: string) => void;
 }) {
@@ -5050,6 +5196,9 @@ function AgreementShare({
                       if (!outcome.ok) {
                         setNote(outcome.rejection?.message ?? 'Could not revoke.');
                       }
+                      // A revocation that does not show up in the list reads as a link that is
+                      // still live, which is the one thing this row must never imply.
+                      onRefresh();
                     }}
                     style={styles.ppRevoke}>
                     <Text style={styles.ppRevokeText}>REVOKE</Text>
@@ -5063,7 +5212,7 @@ function AgreementShare({
 
       <InfoBanner
         title="What this link is"
-        message="A way for someone to read the agreement you are both bound by. The record, the licensed partner’s confirmation and the ledger stay authoritative — not the message, and not a screenshot of it."
+        message="A way for someone to read the agreement you are both bound by, and — with this scope — to accept it and update the delivery from their own phone. The message is never the record; this page always shows the live one."
       />
       <InfoBanner
         title="What this link is not"
@@ -5163,60 +5312,6 @@ function DimensionGrid({ dimensions }: { dimensions: Dimensions }) {
   );
 }
 
-function PpLedger({
-  journals,
-  balances,
-}: {
-  journals: JournalHeader[];
-  balances: Record<string, number>;
-}) {
-  return (
-    <>
-      <SectionHeading title="Double-entry journals" />
-      {journals.map(journal => (
-        <View key={journal.journalId} style={styles.ppJournal}>
-          <View style={styles.ppJournalHead}>
-            <Text style={styles.ppJournalRule}>{journal.postingRule}</Text>
-            <Text style={styles.ppJournalRef}>{journal.journalId}</Text>
-          </View>
-          {journal.lines.map((line, lineIndex) => (
-            <View key={`${journal.journalId}-${lineIndex}`} style={styles.ppJournalLine}>
-              <Text style={styles.ppJournalAccount}>
-                {line.account} · {CHART_OF_ACCOUNTS[line.account as keyof typeof CHART_OF_ACCOUNTS]}
-              </Text>
-              <Text style={styles.ppJournalDebit}>
-                {line.side === 'DEBIT' ? line.amount.toLocaleString('en-US') : ''}
-              </Text>
-              <Text style={styles.ppJournalCredit}>
-                {line.side === 'CREDIT' ? line.amount.toLocaleString('en-US') : ''}
-              </Text>
-            </View>
-          ))}
-          <Text style={styles.ppJournalFoot}>
-            {journal.postingRuleVersion} · {journal.correlationId}
-          </Text>
-        </View>
-      ))}
-      <SectionHeading title="Account balances" />
-      <View style={styles.ppBalances}>
-        {Object.entries(balances)
-          .filter(([, value]) => value !== 0)
-          .map(([account, value]) => (
-            <View key={account} style={styles.ppBalanceRow}>
-              <Text style={styles.ppBalanceLabel}>
-                {account} · {CHART_OF_ACCOUNTS[account as keyof typeof CHART_OF_ACCOUNTS]}
-              </Text>
-              <Text style={styles.ppBalanceValue}>TZS {value.toLocaleString('en-US')}</Text>
-            </View>
-          ))}
-        {Object.values(balances).every(value => value === 0) && (
-          <Text style={styles.ppBalanceEmpty}>No balance on this agreement yet.</Text>
-        )}
-      </View>
-    </>
-  );
-}
-
 function PpAction({
   label,
   onPress,
@@ -5250,26 +5345,95 @@ function PpAction({
   );
 }
 
+/**
+ * Finish a committed outcome: queue the legs, take the provider results, match the custody
+ * statement and settle.
+ *
+ * The buyer's release (and the seller's decline) only commits where the money should go. In a
+ * deployment the rest is a backend job rather than four buttons on a customer's phone, so it runs
+ * immediately after the command that committed the outcome. Every step is the same engine command
+ * with the same role it always had, and the first rejection stops the chain and is shown — a payout
+ * that could not complete must never look like one that did.
+ */
+function completePayout(
+  engine: ProtectedPaymentEngine,
+  protectedPaymentId: string,
+  report: (label: string, outcome: { ok: boolean; rejection?: { message?: string } }) => boolean,
+) {
+  const id = protectedPaymentId;
+  let current = engine.get(id)!;
+  if (current.state === 'OUTCOME_COMMITTED') {
+    if (
+      !report(
+        'payout instruction',
+        engine.queueTransferInstructions(envelope(current, schedulerActor, 'drain payout outbox')),
+      )
+    ) {
+      return;
+    }
+    engine.dispatchQueuedInstructions(id);
+  }
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    current = engine.get(id)!;
+    const open = current.payables.find(payable => payable.state !== 'FINAL_SUCCESS');
+    if (open === undefined) {
+      break;
+    }
+    const instruction = current.instructions.find(
+      item => item.instructionId === open.instructionId,
+    );
+    if (instruction === undefined) {
+      break;
+    }
+    if (
+      !report(
+        'provider confirmation',
+        engine.applyProviderResult({
+          ...envelope(current, webhookActor, 'provider webhook'),
+          instructionId: instruction.instructionId,
+          authenticated: true,
+          rawStatus: 'SUCCESS',
+        }),
+      )
+    ) {
+      return;
+    }
+  }
+  current = engine.get(id)!;
+  if (current.state !== 'EXECUTION_PENDING') {
+    return;
+  }
+  if (
+    !report(
+      'reconciliation',
+      engine.recordReconciliationMatch({
+        ...envelope(current, financeOpsActor, 'custody statement'),
+        statementRef: `STMT-${new Date().toISOString().slice(0, 10)}`,
+      }),
+    )
+  ) {
+    return;
+  }
+  current = engine.get(id)!;
+  report('settlement', engine.settle(envelope(current, schedulerActor, 'all legs final')));
+}
+
 function PpDetail({
   payment,
   engine,
   message,
-  onMessage,
   onAction,
   onBack,
   onOpenDispute,
-  onOpenLedger,
   onOpenShare,
   onShow,
 }: {
   payment: ProtectedPayment;
   engine: ProtectedPaymentEngine;
   message: string;
-  onMessage: (value: string) => void;
   onAction: (label: string, outcome: { ok: boolean; rejection?: { message?: string } }) => boolean;
   onBack: () => void;
   onOpenDispute: () => void;
-  onOpenLedger: () => void;
   onOpenShare: () => void;
   onShow: (id: string) => void;
 }) {
@@ -5282,6 +5446,7 @@ function PpDetail({
   const refresh = () => engine.get(payment.escrowId)!;
 
   const eligible = engine.releaseEligibility(payment.escrowId);
+  const buyerHasAccepted = payment.terms.termsAcceptance.some(a => a.party === 'BUYER');
 
   return (
     <Page title="PROTECTED PAYMENT" onBack={onBack}>
@@ -5311,8 +5476,7 @@ function PpDetail({
         <PpAmount label="BACK TO YOU" value={refunded} />
       </View>
       <Text style={styles.ppConservation}>
-        Confirmed funding TZS {payment.funding.confirmedFundingAmount.toLocaleString('en-US')} ·
-        version {payment.version}
+        Confirmed funding TZS {payment.funding.confirmedFundingAmount.toLocaleString('en-US')}
       </Text>
 
       {message !== '' && (
@@ -5322,46 +5486,37 @@ function PpDetail({
       )}
 
       <SectionHeading title="What you can do" />
-      {payment.state === 'DRAFT' && (
-        <>
-          <PpAction
-            label="Accept terms as buyer"
-            onPress={() =>
-              onAction(
-                'accept terms',
-                engine.recordAcceptance({
-                  protectedPaymentId: payment.escrowId,
-                  actor: buyerActor,
-                  party: 'BUYER',
-                  channel: 'APP',
-                  language: 'en',
-                  deviceOrSessionEvidence: 'device:airlipa-app',
-                }),
-              )
-            }
-          />
-          <PpAction
-            label="Seller accepts (demo)"
-            tone="ghost"
-            onPress={() =>
-              onAction(
-                'seller accepts',
-                engine.recordAcceptance({
-                  protectedPaymentId: payment.escrowId,
-                  actor: sellerActor,
-                  party: 'SELLER',
-                  channel: 'APP',
-                  language: 'en',
-                  deviceOrSessionEvidence: 'device:seller-app',
-                }),
-              )
-            }
-          />
-        </>
+      {/* Only the buyer's own moves are buttons. Accepting for the seller, dispatching, recording
+          courier evidence, analyst decisions and payouts all belong to somebody else - the seller in
+          their app, our operations team in ours - so this screen reports them as state and never
+          offers them as taps. PpWaitingNotice says who is acting and what happens next. */}
+      {buyerHasAccepted === false && payment.state === 'DRAFT' && (
+        <PpAction
+          label="Accept terms as buyer"
+          onPress={() =>
+            onAction(
+              'accept terms',
+              engine.recordAcceptance({
+                protectedPaymentId: payment.escrowId,
+                actor: buyerActor,
+                party: 'BUYER',
+                channel: 'APP',
+                language: 'en',
+                deviceOrSessionEvidence: 'device:airlipa-app',
+              }),
+            )
+          }
+        />
+      )}
+      {buyerHasAccepted && payment.state === 'DRAFT' && (
+        <PpAction
+          label={`Send ${payment.seller.displayName} the agreement link`}
+          onPress={onOpenShare}
+        />
       )}
       {payment.state === 'PAYMENT_PENDING' && (
         <PpAction
-          label={`Pay TZS ${payment.terms.requiredAmount.toLocaleString('en-US')} to the licensed partner`}
+          label={`Pay TZS ${payment.terms.requiredAmount.toLocaleString('en-US')}`}
           onPress={() => {
             if (
               !onAction(
@@ -5391,247 +5546,58 @@ function PpDetail({
           }}
         />
       )}
-      {payment.state === 'FUNDED_PROTECTED' && (
-        <>
-          <PpAction
-            label="Seller has started fulfilment"
-            onPress={() =>
-              onAction(
-                'fulfilment started',
-                engine.startFulfilment(envelope(refresh(), sellerActor, 'seller dispatches')),
-              )
-            }
-          />
-          <PpAction
-            label="Seller declined — refund me"
-            tone="ghost"
-            onPress={() =>
-              onAction(
-                'seller declined',
-                engine.sellerDeclines(envelope(refresh(), sellerActor, 'out of stock')),
-              )
-            }
-          />
-        </>
-      )}
-      {payment.state === 'FULFILMENT_IN_PROGRESS' && (
-        <PpAction
-          label="Record verified delivery evidence"
-          onPress={() =>
-            onAction(
-              'delivery verified',
-              engine.verifyDelivery({
-                envelope: envelope(refresh(), financeOpsActor, 'courier evidence'),
-                evidenceRef: `COURIER-${payment.humanReference}`,
-                evidenceSource: 'COURIER',
-                reportedBy: 'COURIER',
-              }),
-            )
-          }
-        />
-      )}
       {payment.state === 'AWAITING_ACCEPTANCE' && (
         <>
           <PpAction
             label={`Confirm delivery and release TZS ${held.toLocaleString('en-US')}`}
-            onPress={() =>
-              onAction(
-                'buyer release',
-                engine.buyerRelease(
-                  envelope(refresh(), stepUp, 'BUYER_CONFIRMED_DELIVERY'),
-                ),
-              )
-            }
+            onPress={() => {
+              // The release is the buyer's last act. Everything after it - the payout legs, the
+              // provider's confirmations, the custody match, closing the agreement - is our side of
+              // the flow, so it runs here instead of asking the buyer to press buttons that belong
+              // to operations.
+              if (
+                onAction(
+                  'release',
+                  engine.buyerRelease(
+                    envelope(refresh(), stepUp, 'BUYER_CONFIRMED_DELIVERY'),
+                  ),
+                )
+              ) {
+                completePayout(engine, payment.escrowId, onAction);
+              }
+            }}
           />
           {!eligible.eligible && (
             <Text style={styles.ppBlockedReason}>{eligible.reason}</Text>
           )}
           <PpAction label="Something is wrong — raise a dispute" tone="danger" onPress={onOpenDispute} />
-          <PpAction
-            label="Remind the buyer (seller view)"
-            tone="ghost"
-            onPress={() =>
-              onAction(
-                'seller reminder',
-                engine.sellerRequestsRelease(envelope(refresh(), sellerActor, 'polite reminder')),
-              )
-            }
-          />
         </>
       )}
       {payment.state === 'DISPUTE_FROZEN' && payment.dimensions.dispute !== 'DECIDED' && (
-        <>
-          <PpAction
-            label="Assign an independent analyst"
-            onPress={() =>
-              onAction(
-                'assign analyst',
-                engine.assignAnalyst({
-                  ...envelope(refresh(), financeOpsActor, 'case triage'),
-                  analystId: 'ops-analyst-01',
-                }),
-              )
-            }
-          />
-          <PpAction
-            label="Decide: refund the buyer"
-            tone="ghost"
-            onPress={() =>
-              onAction(
-                'decision refund',
-                engine.recordDisputeDecision({
-                  ...envelope(refresh(), { id: 'ops-analyst-01', role: 'ANALYST' }, 'analyst decision'),
-                  outcome: 'REFUND',
-                  reasonCode: 'BUYER_EVIDENCE_ACCEPTED',
-                  checkerId: 'ops-manager-01',
-                }),
-              )
-            }
-          />
-          <PpAction
-            label="Withdraw the dispute"
-            tone="ghost"
-            onPress={() =>
-              onAction(
-                'withdraw dispute',
-                engine.withdrawDispute(envelope(refresh(), buyerActor, 'resolved with seller')),
-              )
-            }
-          />
-        </>
-      )}
-      {payment.state === 'OUTCOME_COMMITTED' && (
         <PpAction
-          label="Send payout instructions to the provider"
-          onPress={() => {
-            if (
-              onAction(
-                'queue instructions',
-                engine.queueTransferInstructions(
-                  envelope(refresh(), schedulerActor, 'drain outbox'),
-                ),
-              )
-            ) {
-              engine.dispatchQueuedInstructions(payment.escrowId);
-            }
-          }}
-        />
-      )}
-      {payment.state === 'EXECUTION_PENDING' && (
-        <>
-          {payment.payables
-            .filter(payable => payable.state !== 'FINAL_SUCCESS')
-            .map(payable => {
-              const instruction = payment.instructions.find(
-                item => item.instructionId === payable.instructionId,
-              );
-              if (instruction === undefined) {
-                return null;
-              }
-              return (
-                <PpAction
-                  key={payable.payableId}
-                  label={`Provider confirms ${payable.purpose.toLowerCase().replace(/_/g, ' ')} · TZS ${payable.grossAmount.toLocaleString('en-US')}`}
-                  tone="ghost"
-                  onPress={() =>
-                    onAction(
-                      'provider final',
-                      engine.applyProviderResult({
-                        ...envelope(refresh(), webhookActor, 'provider webhook'),
-                        instructionId: instruction.instructionId,
-                        authenticated: true,
-                        rawStatus: 'SUCCESS',
-                      }),
-                    )
-                  }
-                />
-              );
-            })}
-          <PpAction
-            label="Certify against the custody statement"
-            tone="ghost"
-            onPress={() =>
-              onAction(
-                'reconciliation matched',
-                engine.recordReconciliationMatch({
-                  ...envelope(refresh(), financeOpsActor, 'daily reconciliation'),
-                  statementRef: `STMT-${new Date().toISOString().slice(0, 10)}`,
-                }),
-              )
-            }
-          />
-          <PpAction
-            label="Settle and close the agreement"
-            onPress={() =>
-              onAction(
-                'settle',
-                engine.settle(envelope(refresh(), schedulerActor, 'all legs final')),
-              )
-            }
-          />
-          {!engine.settlementEligibility(payment.escrowId).eligible && (
-            <Text style={styles.ppBlockedReason}>
-              {engine.settlementEligibility(payment.escrowId).reason}
-            </Text>
-          )}
-        </>
-      )}
-      {payment.state === 'EXECUTION_EXCEPTION' && (
-        <>
-          <PpAction
-            label="Query the provider and resolve the exception"
-            onPress={() =>
-              onAction(
-                'resolve exception',
-                engine.resolveException({
-                  ...envelope(refresh(), financeOpsActor, 'controlled recovery'),
-                  retryAuthorized: true,
-                }),
-              )
-            }
-          />
-          <PpAction
-            label="Simulate a provider timeout (UNKNOWN)"
-            tone="ghost"
-            onPress={() => {
-              const target = refresh().instructions.find(
-                instruction =>
-                  payment.payables.find(p => p.payableId === instruction.payableId)?.state !==
-                  'FINAL_SUCCESS',
-              );
-              if (target === undefined) {
-                onMessage('No open instruction to time out.');
-                return;
-              }
-              engine.provider.makeDangling(target.instructionId);
-              onAction(
-                'provider timeout',
-                engine.applyProviderResult({
-                  ...envelope(refresh(), webhookActor, 'provider timeout'),
-                  instructionId: target.instructionId,
-                  authenticated: true,
-                  rawStatus: 'TIMEOUT',
-                }),
-              );
-            }}
-          />
-        </>
-      )}
-      {payment.state === 'FUNDING_EXCEPTION' && (
-        <PpAction
-          label="Return the late payment on the original route"
+          label="Withdraw the dispute"
+          tone="ghost"
           onPress={() =>
             onAction(
-              'return late funding',
-              engine.returnLateFunding(envelope(refresh(), financeOpsActor, 'quarantine release')),
+              'withdraw dispute',
+              engine.withdrawDispute(envelope(refresh(), buyerActor, 'resolved with seller')),
             )
           }
         />
       )}
+
+      <PpWaitingNotice payment={payment} />
+
       {payment.state === 'SETTLED' && (
         <InfoBanner
           title="Settled and reconciled"
           message="Every transfer leg is final and the custody statement matched. A later complaint would open a linked recovery case rather than change this record."
+        />
+      )}
+      {(payment.state === 'CANCELLED' || payment.state === 'EXPIRED') && (
+        <InfoBanner
+          title={payment.state === 'CANCELLED' ? 'Cancelled' : 'Expired'}
+          message="No money moved. You can start a new agreement at any time."
         />
       )}
 
@@ -5641,7 +5607,8 @@ function PpDetail({
           <View style={styles.ppDisputeCard}>
             <Text style={styles.ppDisputeRef}>{payment.dispute.caseReference}</Text>
             <Text style={styles.ppDisputeMeta}>
-              {payment.dispute.state} · {payment.dispute.reasonCode}
+              {payment.dispute.state === 'DECIDED' ? 'Decided' : 'Under review'} ·{' '}
+              {disputeReasonLabel(payment.dispute.reasonCode)}
             </Text>
             <Text style={styles.ppDisputeAmount}>
               TZS {payment.dispute.disputedAmount.toLocaleString('en-US')} frozen
@@ -5689,13 +5656,7 @@ function PpDetail({
         />
       )}
       <SecondaryButton title="Share this agreement" onPress={onOpenShare} />
-      <SecondaryButton title="Open ledger and audit trail" onPress={onOpenLedger} />
       <View style={styles.ppFooterSpacer} />
-      <Text style={styles.ppLegalNote}>
-        A protected payment is not a bank deposit and your money is not stored value. It is
-        held by our licensed partner while the agreement is live, and the arrangement is
-        still pending final regulatory approval.
-      </Text>
       <LinkButton
         title="Back to all protected payments"
         onPress={() => {
@@ -5705,6 +5666,70 @@ function PpDetail({
       />
     </Page>
   );
+}
+
+/**
+ * What the buyer is told while somebody else is holding the ball.
+ *
+ * The seller accepts, dispatches and hands over courier details from their own app; the payout legs
+ * and the custody match belong to operations. None of that is a tap on this screen, so each of those
+ * states gets one plain sentence about who acted and what the buyer should expect - never a button
+ * labelled with somebody else's job.
+ */
+function PpWaitingNotice({ payment }: { payment: ProtectedPayment }) {
+  const seller = payment.seller.displayName;
+  let title = '';
+  let message = '';
+  switch (payment.state) {
+    case 'DRAFT':
+      title = `Waiting for ${seller} to accept`;
+      message =
+        'The seller opens the link you sent, reads the same version and accepts it. This page updates as soon as they do.';
+      break;
+    case 'PAYMENT_PENDING':
+      title = 'Waiting for your payment';
+      message =
+        'Nothing is protected until the licensed partner confirms the money reached the safeguarded account.';
+      break;
+    case 'FUNDED_PROTECTED':
+      title = `Waiting for ${seller} to dispatch`;
+      message =
+        'Your money is protected and the seller is preparing the order. You will be asked to confirm delivery once it has been verified.';
+      break;
+    case 'FULFILMENT_IN_PROGRESS':
+      title = 'Your order is on the way';
+      message =
+        'The seller has dispatched it. We will ask you to confirm delivery as soon as the courier records it.';
+      break;
+    case 'DISPUTE_FROZEN':
+      title = 'Your case is with us';
+      message = payment.dimensions.dispute === 'DECIDED'
+        ? 'The case has been decided. The outcome is being paid out.'
+        : 'An independent analyst is reviewing the evidence. The money stays frozen and nothing moves until the case is decided.';
+      break;
+    case 'OUTCOME_COMMITTED':
+      title = 'Releasing the money';
+      message = `The release is recorded. We are instructing the licensed partner to pay ${seller}.`;
+      break;
+    case 'EXECUTION_PENDING':
+      title = 'Payment on its way';
+      message =
+        'The licensed partner is moving the money. It is not final until they confirm it.';
+      break;
+    case 'EXECUTION_EXCEPTION':
+      title = 'We are checking this payment';
+      message =
+        'The partner’s confirmation did not arrive as expected. We are verifying it with them, and no duplicate transfer will be sent.';
+      break;
+    case 'FUNDING_EXCEPTION':
+      title = 'A late payment arrived';
+      message =
+        'Money reached the safeguarded account after the funding window closed. It is being returned to the account it came from.';
+      break;
+    default:
+      return null;
+  }
+  return <InfoBanner title={title} message={message} />;
 }
 
 function PpAmount({
@@ -6094,7 +6119,6 @@ const DOCK_SECTION: Partial<Record<Screen, Screen>> = {
   'escrow-review': 'escrow',
   'escrow-active': 'escrow',
   'escrow-dispute': 'escrow',
-  'escrow-ledger': 'escrow',
   'escrow-share': 'escrow',
   'escrow-verify': 'escrow',
   more: 'more',
@@ -8621,6 +8645,12 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     marginBottom: 10,
   },
+  disputeReasons: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 14,
+  },
   ppFrozenNote: {
     color: colors.clay,
     fontSize: 13,
@@ -8738,116 +8768,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '800',
     letterSpacing: 0.6,
-  },
-  ppJournal: {
-    backgroundColor: colors.surface,
-    borderRadius: 12,
-    padding: 14,
-    marginBottom: 10,
-    borderWidth: 1,
-    borderColor: colors.inkHairline,
-  },
-  ppJournalHead: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 10,
-  },
-  ppJournalRule: {
-    color: colors.ink,
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 0.6,
-  },
-  ppJournalRef: {
-    color: colors.muted,
-    fontSize: 10,
-    fontWeight: '600',
-  },
-  ppJournalLine: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 5,
-  },
-  ppJournalAccount: {
-    flex: 1,
-    color: colors.navy,
-    fontSize: 12,
-  },
-  ppJournalDebit: {
-    width: 74,
-    textAlign: 'right',
-    color: colors.navy,
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  ppJournalCredit: {
-    width: 74,
-    textAlign: 'right',
-    color: colors.clay,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  ppJournalFoot: {
-    color: colors.muted,
-    fontSize: 10,
-    marginTop: 8,
-  },
-  ppBalances: {
-    backgroundColor: colors.cream,
-    borderRadius: 12,
-    padding: 14,
-  },
-  ppBalanceRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 7,
-  },
-  ppBalanceLabel: {
-    flex: 1,
-    color: colors.navy,
-    fontSize: 12,
-    marginRight: 10,
-  },
-  ppBalanceValue: {
-    color: colors.ink,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  ppBalanceEmpty: {
-    color: colors.muted,
-    fontSize: 12,
-  },
-  ppAuditRow: {
-    backgroundColor: colors.surface,
-    borderRadius: 10,
-    padding: 14,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: colors.inkHairline,
-  },
-  ppAuditAction: {
-    color: colors.ink,
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  ppAuditMeta: {
-    color: colors.clay,
-    fontSize: 11,
-    fontWeight: '700',
-    marginTop: 3,
-  },
-  ppAuditReason: {
-    color: colors.navy,
-    fontSize: 12,
-    lineHeight: 18,
-    marginTop: 6,
-  },
-  ppAuditRef: {
-    color: colors.muted,
-    fontSize: 10,
-    marginTop: 6,
   },
   ppFooterSpacer: {
     height: 8,
