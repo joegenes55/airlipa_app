@@ -6,7 +6,7 @@ The app includes onboarding and identity review, a wallet dashboard, bank transf
 
 > **Terminology — updated 2026-12-25, and the boundary matters.**
 >
-> - **In-app navigation says "Escrow"** — the dashboard dock action, the Escrow screen title, the
+> - **In-app navigation says "Escrow"** — the dock action, the Escrow screen title, the
 >   "Start an escrow payment" action and the More-screen entry. This lifts FR-M06-09's restriction
 >   for navigation on product decision.
 > - **Everything that leaves the device says "Protected Payment"** — shared contract text, QR
@@ -36,6 +36,24 @@ The app includes onboarding and identity review, a wallet dashboard, bank transf
 > `AIRTEL` and `HALOPESA` among them — in anything that leaves the device. A top-up is safe to name the
 > provider on screen and in the local ledger row; a top-up *notification template* must not. Showing
 > operator logos in the app is itself a brand use that partner agreements have to cover.
+
+> **The dock is on every signed-in screen — changed 2026-12-28.** `QuickDock` (Add money · Escrow ·
+> Send · All services) used to be drawn on Home only, which meant the app's one permanent piece of
+> navigation vanished the moment a user opened anything — a bill screen, step 2 of a transfer, their own
+> profile — leaving "Go back" as the only way out. `AppContent` now renders it on **every screen except
+> the pre-auth run** listed in `DOCKLESS_SCREENS` (`splash`, `welcome`, `register`, `verify`, `identity`,
+> `identity-review`, `login`, `recover`, `code-sent`): before sign-in there is no wallet to act on, and
+> each of those screens already ends in its own single primary action.
+>
+> The bar marks the action that owns the current flow through `DOCK_SECTION` — the four deposit steps are
+> "Add money", the five transfer steps are "Send", the whole protected-payment run is "Escrow" — and sets
+> `accessibilityState={{ selected }}` on the chip, so the cue is not colour-only. Screens that belong to
+> no flow (history, profile, settings, bill payments) draw the bar with nothing selected rather than
+> guessing. A chip whose screen is already open does nothing; because every flow keeps its state in
+> `AppContent` rather than inside the screen, tapping a chip by accident and coming back returns what the
+> user had typed. `__tests__/App.test.tsx` parses the `Screen` union out of `App.tsx` and fails if any
+> screen is neither docked nor named in `DOCKLESS_SCREENS`, so a new screen is a decision, not an
+> omission.
 
 ## Install dependencies
 

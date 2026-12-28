@@ -13,7 +13,7 @@ import {
   INSTITUTION_TOKENS,
   assertSharePayloadSafe,
 } from '../src/protectedPayment/share';
-import App, { ICONS } from '../App';
+import App, { DOCKLESS_SCREENS, ICONS } from '../App';
 
 jest.mock('react-native-safe-area-context', () =>
   require('react-native-safe-area-context/jest/mock').default,
@@ -194,6 +194,25 @@ function showsText(renderer: ReactTestRenderer.ReactTestRenderer, text: string) 
   return renderer.root
     .findAllByType(Text)
     .some(node => node.props.children === text);
+}
+
+/**
+ * The dock's own strings, subtracted from the page.
+ *
+ * The dock is chrome rather than content, so a sweep for wording the customer must not read on a
+ * given screen (the escrow rule, for one) has to ignore the four navigation labels it adds.
+ */
+function renderedTextsOutsideDock(
+  renderer: ReactTestRenderer.ReactTestRenderer,
+): string[] {
+  const dock = hostNodes(renderer, 'quick-dock')[0];
+  if (!dock) {
+    return renderedTexts(renderer);
+  }
+  const dockText = new Set(
+    dock.findAllByType(Text).map(node => String(node.props.children)),
+  );
+  return renderedTexts(renderer).filter(text => !dockText.has(text));
 }
 
 async function goToLogin(renderer: ReactTestRenderer.ReactTestRenderer) {
@@ -1353,7 +1372,12 @@ test('shared screens carry no commercial escrow wording', async () => {
   await openFundedDetail(renderer);
   await pressButton(renderer, 'Share this agreement');
   await pressButton(renderer, 'Create share link');
-  expect(renderedTexts(renderer).filter(text => /escrow/i.test(text))).toEqual([]);
+  // The dock's own "Escrow" chip is in-app navigation and is allowed to say it (2026-12-25). What
+  // this test protects is the recipient-facing surface - the link, the QR caption, the WhatsApp and
+  // SMS previews, the terms - so the dock is subtracted before the sweep rather than weakening the
+  // rule for the whole screen.
+  const wording = renderedTextsOutsideDock(renderer).filter(text => /escrow/i.test(text));
+  expect(wording).toEqual([]);
 });
 
 // ---------------------------------------------------------------------------
@@ -1535,9 +1559,10 @@ test('the dock and header reach send, notifications and account', async () => {
   await login(renderer);
   await pressButton(renderer, 'Send');
   expect(containsText(renderer, 'RECIPIENT DETAILS')).toBe(true);
-  // A money-movement flow drops the dock, so the user cannot wander off mid-transfer
-  // and lose the amount they typed.
-  expect(hostNodes(renderer, 'quick-dock')).toEqual([]);
+  // The dock travels with the user: a money-movement flow keeps it (2026-12-28), and the chip that
+  // owns the flow is marked so the bar says which step of the app you are in.
+  expect(hostNodes(renderer, 'quick-dock').length).toBe(1);
+  expect(selectedDockAction(renderer)).toBe('Send');
   await pressButton(renderer, 'Go back');
   await pressButton(renderer, 'Notifications');
   expect(containsText(renderer, 'Notifications')).toBe(true);
@@ -1706,6 +1731,37 @@ function actionsIn(node: {findAll: (test: (n: any) => boolean) => any[]}) {
     .map(child => child.props.accessibilityLabel);
 }
 
+/**
+ * The dock chip the app is standing in, by label, or null when the screen belongs to no action.
+ *
+ * Read off `accessibilityState.selected` rather than off a colour, because that is also what a
+ * screen reader announces - a highlight that only exists in the stylesheet would pass a visual
+ * check and fail a blind user.
+ */
+function selectedDockAction(
+  renderer: ReactTestRenderer.ReactTestRenderer,
+): string | null {
+  const dock = hostNodes(renderer, 'quick-dock')[0];
+  if (!dock) {
+    return null;
+  }
+  const selected = Array.from(
+    new Set(
+      dock
+        .findAll(
+          node =>
+            typeof node.type === 'string' &&
+            node.props.accessibilityState?.selected === true &&
+            typeof node.props.accessibilityLabel === 'string',
+        )
+        .map(node => node.props.accessibilityLabel as string),
+    ),
+  );
+  // At most one chip is current; two would mean the mapping in DOCK_SECTION overlaps.
+  expect(selected.length).toBeLessThanOrEqual(1);
+  return selected.length === 0 ? null : selected[0];
+}
+
 function renderedInsideScrollView(node: any): boolean {
   let current = node.parent;
   while (current) {
@@ -1770,17 +1826,146 @@ test('the shortcut row under the chart is gone, and no action is offered twice',
   expect(showsText(renderer, 'PROTECTED NOW')).toBe(true);
 });
 
-test('the dock is Home-only, and its actions navigate', async () => {
+test('the dock stays on every screen the user navigates to', async () => {
   const renderer = await renderApp();
   await login(renderer);
+
+  // The long tail off "All services": the dock is still there, so the way back to the money
+  // actions never disappears behind a page the user opened from it.
   await pressButton(renderer, 'All services');
-  expect(hostNodes(renderer, 'quick-dock')).toEqual([]);
   expect(hasButton(renderer, 'Bill payments')).toBe(true);
-  await pressButton(renderer, 'Go back');
   expect(hostNodes(renderer, 'quick-dock').length).toBe(1);
+  expect(selectedDockAction(renderer)).toBe('All services');
+
+  await pressButton(renderer, 'Bill payments');
+  await pressButton(renderer, 'TANESCO - Electricity (LUKU)');
+  expect(hostNodes(renderer, 'quick-dock').length).toBe(1);
+
+  // A screen reached from the profile is no action's flow either, so the bar renders with nothing
+  // selected rather than guessing at the nearest match.
+  await pressButton(renderer, 'Go back');
+  await pressButton(renderer, 'Go back');
+  await pressButton(renderer, 'Account');
+  expect(containsText(renderer, 'Log out')).toBe(true);
+  expect(hostNodes(renderer, 'quick-dock').length).toBe(1);
+  expect(selectedDockAction(renderer)).toBe(null);
+});
+
+test('each flow keeps the dock and marks the action that owns it', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+
+  // Send: every step of the four-step transfer stays inside the "Send" chip.
+  await pressButton(renderer, 'Send');
+  expect(selectedDockAction(renderer)).toBe('Send');
+  await pressButton(renderer, 'Go back');
+
+  // Add money: the dock is on the first step and the one the user types an amount on.
+  await pressButton(renderer, 'Add money');
+  expect(selectedDockAction(renderer)).toBe('Add money');
+  expect(hostNodes(renderer, 'quick-dock').length).toBe(1);
+  await pressButton(renderer, 'Go back');
+
+  // Escrow: the protected-payment screens are one flow in the bar's eyes.
   await pressButton(renderer, 'Escrow');
-  expect(showsText(renderer, 'Escrow')).toBe(true);
-  expect(hostNodes(renderer, 'quick-dock')).toEqual([]);
+  expect(selectedDockAction(renderer)).toBe('Escrow');
+  await pressButton(renderer, 'Start an escrow payment');
+  expect(selectedDockAction(renderer)).toBe('Escrow');
+  await pressButton(renderer, 'Go back');
+
+  // Home is not inside an action, so nothing is filled in.
+  await pressButton(renderer, 'Go back');
+  expect(selectedDockAction(renderer)).toBe(null);
+});
+
+test('the dock never throws away what the user has typed', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+
+  // Half a transfer: a named recipient on a named wallet.
+  await pressButton(renderer, 'Send');
+  await setField(renderer, 'Recipient full name', 'Asha Mushi');
+  await pressButton(renderer, 'M-PESA');
+  await setField(renderer, 'M-PESA number', '0754000111');
+  await pressButton(renderer, 'Continue');
+  expect(containsText(renderer, 'AMOUNT')).toBe(true);
+
+  // Walking out of step 2 through the dock and back into step 1 returns the values, because the
+  // flow's state lives above the screen. A user who taps the bar by accident must not have to
+  // retype a phone number.
+  await pressButton(renderer, 'Send');
+  expect(containsText(renderer, 'RECIPIENT DETAILS')).toBe(true);
+  const nameField = renderer.root
+    .findAllByProps({ accessibilityLabel: 'Recipient full name' })
+    .find(node => typeof node.props.onChangeText === 'function');
+  expect(nameField!.props.value).toBe('Asha Mushi');
+  expect(hostNodes(renderer, 'quick-dock').length).toBe(1);
+});
+
+test('the onboarding run carries no dock, and signing in brings it back', async () => {
+  const renderer = await renderApp();
+  const docked = () => hostNodes(renderer, 'quick-dock').length;
+
+  // Splash, welcome, register, verify, identity, identity review, login: before sign-in there is no
+  // wallet to add money to, so the bar has nothing to offer and the screen's own primary action is
+  // the only thing to press.
+  expect(docked()).toBe(0);
+  await pressButton(renderer, 'Continue to AirLipa');
+  expect(docked()).toBe(0);
+  await pressButton(renderer, 'Create an account');
+  expect(docked()).toBe(0);
+  await setField(renderer, 'Password', 'password123');
+  await setField(renderer, 'Confirm password', 'password123');
+  await pressButton(renderer, 'Create account');
+  expect(docked()).toBe(0);
+  for (let index = 1; index <= 6; index += 1) {
+    await setField(renderer, `Verification code digit ${index}`, '1');
+  }
+  await pressButton(renderer, 'Verify account');
+  expect(docked()).toBe(0);
+  await pressButton(renderer, 'Submit for verification');
+  expect(docked()).toBe(0);
+  await pressButton(renderer, 'Continue to login');
+  expect(docked()).toBe(0);
+
+  // Sign-in is the boundary: the first signed-in screen has the bar.
+  await setField(renderer, 'Password', 'password123');
+  await pressButton(renderer, 'Log in');
+  expect(docked()).toBe(1);
+});
+
+/**
+ * The exception list is pinned against the Screen union parsed out of App.tsx.
+ *
+ * Docking is the default, so the only way a signed-in screen loses the bar is by being written into
+ * DOCKLESS_SCREENS. This keeps that list honest in both directions: it may only contain real screen
+ * names, and it may only contain the pre-auth run.
+ */
+test('every screen is docked unless it is one of the pre-auth exceptions', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'App.tsx'), 'utf8');
+  const union = source.match(/type Screen =\n([\s\S]*?);\n/);
+  expect(union).not.toBeNull();
+  const declared = Array.from(union![1].matchAll(/\|\s*'([^']+)'/g)).map(match => match[1]);
+  expect(declared.length).toBeGreaterThan(40);
+
+  // The exceptions are the eight onboarding screens plus the splash. Nothing else may be listed,
+  // because a dock-less signed-in screen is the bug this test exists to prevent.
+  expect([...DOCKLESS_SCREENS].sort()).toEqual(
+    [
+      'code-sent',
+      'identity',
+      'identity-review',
+      'login',
+      'recover',
+      'register',
+      'splash',
+      'verify',
+      'welcome',
+    ].sort(),
+  );
+  DOCKLESS_SCREENS.forEach(screen => {
+    expect(declared).toContain(screen);
+  });
 });
 
 test('dashboard marks are Lucide icons, not placeholder characters', async () => {
