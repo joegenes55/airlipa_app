@@ -1356,9 +1356,11 @@ function AppContent() {
           <Icon name="shield" size={21} tone={colors.blue} />
         </View>
         <Text style={styles.pageTitle}>Code Verification</Text>
-        {/* Names where the code is going, so the user knows which phone to look at. */}
+        {/* Only the number: the user already chose the provider on the previous screen and the code
+            arrives as an SMS, so the one thing they need here is which phone to look at. Naming the
+            operator again would be talking about the app's own bookkeeping. */}
         <Text style={styles.mutedText}>
-          Enter the 6-digit code {depositProvider?.name ?? 'it'} sent to{' '}
+          Enter the 6-digit code sent to{' '}
           {depositNumber.trim() === '' ? 'your phone' : formatMsisdn(depositNumber)}.
         </Text>
         <View style={styles.codeRow}>

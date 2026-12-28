@@ -321,8 +321,10 @@ test('the last top-up step verifies an OTP instead of asking for the app PIN', a
   // Nothing on this screen claims to be an authorisation any more - not the title, not the copy.
   expect(containsText(renderer, 'Authorize')).toBe(false);
   expect(containsText(renderer, 'verify the code') || containsText(renderer, 'Enter the 6-digit code')).toBe(true);
-  // The code is addressed to the wallet number that was entered, formatted.
-  expect(containsText(renderer, 'M-PESA sent to +255 754 000 111')).toBe(true);
+  // The code is addressed to the number that was entered, formatted - and to nothing else: the
+  // operator is not named on this step, because the SMS is the only thing the user must act on.
+  expect(containsText(renderer, 'Enter the 6-digit code sent to +255 754 000 111')).toBe(true);
+  expect(containsText(renderer, 'M-PESA')).toBe(false);
   // Non-digits and over-long input are refused per box.
   await setField(renderer, 'Top-up code digit 1', '12a3');
   expect(inputValue(renderer, 'Top-up code digit 1')).toBe('3');
