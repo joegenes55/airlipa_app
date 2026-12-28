@@ -65,22 +65,14 @@ import {
   financeOpsActor,
   webhookActor,
   schedulerActor,
-  stageFor,
-  customerStatusLine,
   buildLaunchUri,
   describeSharedAgreement,
   encodeQrPng,
-  isGrantUsable,
-  isValidMsisdn,
-  shareScopeLabel,
   shortLinkFor,
-  smsSegmentCount,
-  TTL_CHOICES,
   BUYER,
 } from './src/protectedPayment';
 import type {
   AggregateState,
-  Dimensions,
   ProtectedPayment,
   ShareChannel,
   ShareGrant,
@@ -118,8 +110,6 @@ type Screen =
   | 'more'
   | 'escrow'
   | 'escrow-create'
-  | 'escrow-terms'
-  | 'escrow-review'
   | 'escrow-active'
   | 'escrow-dispute'
   | 'escrow-share'
@@ -345,7 +335,6 @@ function AppContent() {
     ttlSeconds: 86_400,
     scope: 'VIEW_AND_FULFIL',
     language: 'en',
-    phone: '',
     issued: null,
     note: '',
   });
@@ -396,6 +385,41 @@ function AppContent() {
     setScreen('escrow-share');
   };
 
+  /**
+   * The buyer's payment, start to finish.
+   *
+   * Two engine commands, one tap: ask the licensed partner to collect, then record the result they
+   * send back. Splitting that across a funding screen and a confirmation screen only made the buyer
+   * press the same button twice for one intent.
+   */
+  const payIntoEscrow = (payment: ProtectedPayment) => {
+    if (
+      !runPp(
+        'initiate funding',
+        engine.markFundingInitiated({
+          ...envelope(payment, buyerActor, 'buyer pays via licensed partner'),
+          intentId: `INT-${payment.humanReference}`,
+        }),
+      )
+    ) {
+      return;
+    }
+    const fresh = engine.get(payment.escrowId)!;
+    runPp(
+      'confirm funding',
+      engine.confirmFunding({
+        envelope: envelope(fresh, webhookActor, 'provider webhook'),
+        providerReference: `PRV-${payment.humanReference}`,
+        providerEventId: `PEV-${payment.humanReference}`,
+        authenticated: true,
+        amount: payment.terms.requiredAmount,
+        currency: 'TZS',
+        payerReference: BUYER.partyId,
+        providerStatus: 'SUCCESS',
+      }),
+    );
+  };
+
   useEffect(() => {
     if (screen !== 'splash') {
       return;
@@ -434,8 +458,6 @@ function AppContent() {
       more: 'home',
       escrow: 'home',
       'escrow-create': 'escrow',
-      'escrow-terms': 'escrow-create',
-      'escrow-review': 'escrow-terms',
       'escrow-active': 'escrow',
       'escrow-dispute': 'escrow-active',
       'escrow-share': 'escrow-active',
@@ -2167,8 +2189,7 @@ function AppContent() {
       <>
         <Text style={styles.pageTitle}>Escrow</Text>
         <Text style={styles.mutedText}>
-          Your money is held by our licensed partner, not the seller, until you confirm
-          the deal is done.
+          Our licensed partner holds the money until you release it.
         </Text>
         <View style={styles.ppSummaryCard}>
           <View style={styles.ppSummaryRow}>
@@ -2184,9 +2205,6 @@ function AppContent() {
               <Text style={styles.ppSummaryValue}>{openCount}</Text>
             </View>
           </View>
-          <Text style={styles.ppSummaryNote}>
-            AirLipa records your rights over the money. The licensed partner holds it.
-          </Text>
         </View>
         <PrimaryButton
           title="Start an escrow payment"
@@ -2214,21 +2232,17 @@ function AppContent() {
             }}
           />
         ))}
-        <InfoBanner
-          title="How protection works"
-          message="Accept terms, fund through the licensed partner, then release only after you confirm delivery. A dispute freezes the money instead of moving it."
-        />
       </>,
       { onBack: goBack },
     );
   } else if (screen === 'escrow-create') {
     content = page(
-      'NEW PROTECTED PAYMENT',
+      'NEW ESCROW',
       <>
-        <StepLabel step="1" total="3" label="Describe the deal" />
-        <Text style={styles.pageTitle}>What are you paying for?</Text>
+        <Text style={styles.pageTitle}>Start an escrow contract</Text>
         <Text style={styles.mutedText}>
-          We record these details exactly as you enter them. Both sides accept the same version.
+          Describe the deal, then send the contract to the seller. Nothing is paid until they
+          accept.
         </Text>
         <Field
           label="Item or service"
@@ -2244,10 +2258,10 @@ function AppContent() {
         />
         <AmountField value={escrowAmount} onChangeText={setEscrowAmount} />
         <Field
-          label="Release terms"
+          label="When should the money be released?"
           value={escrowTerms}
           onChangeText={setEscrowTerms}
-          placeholder="When should the money be released?"
+          placeholder="e.g. When I confirm the laptop works"
           multiline
         />
         {engineMessage !== '' && (
@@ -2256,7 +2270,7 @@ function AppContent() {
           </Text>
         )}
         <PrimaryButton
-          title="Review terms and fees"
+          title="Create contract"
           onPress={() => {
             const amount = Number(escrowAmount.replace(/\D/g, ''));
             if (!escrowName.trim() || !escrowCounterparty.trim()) {
@@ -2274,9 +2288,25 @@ function AppContent() {
                 )}`,
                 requiredAmount: amount,
               });
+              // Creating the contract is the buyer signing their side; the seller signs from the
+              // link. That is one tap for the buyer instead of a separate acceptance screen with
+              // nothing new to read.
+              const accepted = runPp(
+                'accept terms',
+                engine.recordAcceptance({
+                  protectedPaymentId: payment.escrowId,
+                  actor: buyerActor,
+                  party: 'BUYER',
+                  channel: 'APP',
+                  language: 'en',
+                  deviceOrSessionEvidence: 'device:airlipa-app',
+                }),
+              );
               setActivePpId(payment.escrowId);
-              setEngineMessage('');
-              setScreen('escrow-terms');
+              if (accepted) {
+                setEngineMessage('');
+                openAgreementShare();
+              }
             } catch (error) {
               setEngineMessage(
                 error instanceof Error ? error.message : 'The agreement could not be drafted.',
@@ -2285,209 +2315,10 @@ function AppContent() {
             }
           }}
         />
-      </>,
-      { onBack: goBack },
-    );
-  } else if (screen === 'escrow-terms') {
-    const fees = activePp ? engine.feeBreakdown(activePp.escrowId) : null;
-    const buyerAccepted =
-      activePp?.terms.termsAcceptance.some(a => a.party === 'BUYER') ?? false;
-    content = page(
-      'TERMS AND FEES',
-      <>
-        <StepLabel step="2" total="3" label="Accept the terms" />
-        <Text style={styles.pageTitle}>Check the terms before you accept</Text>
-        <Text style={styles.mutedText}>
-          Nothing is charged until you accept and then pay through the licensed partner.
+        <Text style={styles.ppFinePrint}>
+          Creating the contract records your acceptance. The fee is shown before you pay anything,
+          and the money only moves once {escrowCounterparty.trim() || 'the seller'} accepts.
         </Text>
-        {activePp && fees ? (
-          <>
-            <SummaryCard
-              rows={[
-                ['Agreement', activePp.humanReference],
-                ['Payment for', escrowName],
-                ['Seller', escrowCounterparty],
-                ['You fund', `TZS ${fees.gross.toLocaleString('en-US')}`],
-                ['Seller receives', `TZS ${fees.merchant.toLocaleString('en-US')}`],
-                ['AirLipa fee', `TZS ${fees.platformFee.toLocaleString('en-US')}`],
-                ['Partner fee', `TZS ${fees.partnerFee.toLocaleString('en-US')}`],
-                ['Tax', `TZS ${fees.tax.toLocaleString('en-US')}`],
-              ]}
-            />
-            <View style={styles.ppPolicyBlock}>
-              <Text style={styles.ppPolicyTitle}>POLICY VERSIONS YOU ARE ACCEPTING</Text>
-              <Text style={styles.ppPolicyLine}>
-                Release · {activePp.terms.releasePolicy.replace(/_/g, ' ').toLowerCase()}
-              </Text>
-              <Text style={styles.ppPolicyLine}>
-                Refund · {activePp.terms.refundPolicy.eligibilityWindowDays} days, original
-                payment route
-              </Text>
-              <Text style={styles.ppPolicyLine}>
-                Fees · {activePp.terms.feePolicyVersion.version}
-              </Text>
-              <Text style={styles.ppPolicyLine}>
-                Disputes · {activePp.terms.disputePolicyVersion}
-              </Text>
-              <Text style={styles.ppPolicyLine}>
-                Fund by · {new Date(activePp.terms.fundingDeadline).toLocaleString()}
-              </Text>
-            </View>
-            <InfoBanner
-              title="Fees are shown up front"
-              message="Every charge is listed here before you accept. We never deduct a fee you have not agreed to."
-            />
-            {engineMessage !== '' && (
-              <Text accessibilityRole="alert" style={styles.errorMessage}>
-                {engineMessage}
-              </Text>
-            )}
-            {/* The seller is a separate person with a separate phone. The buyer can only accept
-                their own side here; the counter-acceptance arrives when the seller opens the link
-                they were sent, which is what keeps the two signatures independent. */}
-            {buyerAccepted ? (
-              activePp.state === 'PAYMENT_PENDING' ? (
-                <>
-                  <InfoBanner
-                    title={`${escrowCounterparty} has accepted`}
-                    message={`Both sides have accepted version ${activePp.terms.version} of these terms. Nothing is charged until you pay.`}
-                  />
-                  <PrimaryButton
-                    title="Continue to payment"
-                    onPress={() => setScreen('escrow-review')}
-                  />
-                </>
-              ) : (
-                <>
-                  <InfoBanner
-                    title={`Waiting for ${escrowCounterparty} to accept`}
-                    message="Send the agreement link so the seller can read the same version and accept it from their own phone."
-                  />
-                  <PrimaryButton
-                    title="Send the agreement"
-                    onPress={() => openAgreementShare()}
-                  />
-                  <SecondaryButton title="Check again" onPress={bump} />
-                </>
-              )
-            ) : (
-              <PrimaryButton
-                title="Accept terms as buyer"
-                onPress={() => {
-                  const current = engine.get(activePp.escrowId)!;
-                  runPp(
-                    'accept terms',
-                    engine.recordAcceptance({
-                      protectedPaymentId: current.escrowId,
-                      actor: buyerActor,
-                      party: 'BUYER',
-                      channel: 'APP',
-                      language: 'en',
-                      deviceOrSessionEvidence: 'device:airlipa-app',
-                    }),
-                  );
-                }}
-              />
-            )}
-          </>
-        ) : (
-          <EmptyState title="Nothing to show" message="Start an escrow payment first." />
-        )}
-      </>,
-      { onBack: goBack },
-    );
-  } else if (screen === 'escrow-review') {
-    const awaiting = activePp !== undefined && activePp.state === 'PAYMENT_PENDING';
-    content = page(
-      'FUND AGREEMENT',
-      <>
-        <StepLabel step="3" total="3" label="Fund and protect" />
-        <Text style={styles.pageTitle}>
-          {awaiting ? 'Pay through the licensed partner' : 'Accept the terms first'}
-        </Text>
-        <Text style={styles.mutedText}>
-          Your money moves to the partner safeguarded account. AirLipa only records what
-          you and the seller agreed.
-        </Text>
-        {activePp && (
-          <SummaryCard
-            rows={[
-              ['Agreement', activePp.humanReference],
-              ['State', stageFor(activePp.state).label],
-              ['Amount', `TZS ${activePp.terms.requiredAmount.toLocaleString('en-US')}`],
-              ['Custody route', activePp.terms.custodyRouteId],
-            ]}
-          />
-        )}
-        {engineMessage !== '' && (
-          <Text accessibilityRole="alert" style={styles.errorMessage}>
-            {engineMessage}
-          </Text>
-        )}
-        {awaiting && (
-          <>
-            <PrimaryButton
-              title={`Pay TZS ${(activePp?.terms.requiredAmount ?? 0).toLocaleString('en-US')}`}
-              onPress={() => {
-                if (!activePp) {
-                  return;
-                }
-                if (
-                  runPp(
-                    'initiate funding',
-                    engine.markFundingInitiated({
-                      ...envelope(activePp, buyerActor, 'buyer pays via licensed provider'),
-                      intentId: `INT-${activePp.humanReference}`,
-                    }),
-                  )
-                ) {
-                  const fresh = engine.get(activePp.escrowId)!;
-                  runPp(
-                    'confirm funding',
-                    engine.confirmFunding({
-                      envelope: envelope(fresh, webhookActor, 'provider webhook'),
-                      providerReference: `PRV-${activePp.humanReference}`,
-                      providerEventId: `PEV-${activePp.humanReference}`,
-                      authenticated: true,
-                      amount: activePp.terms.requiredAmount,
-                      currency: 'TZS',
-                      payerReference: BUYER.partyId,
-                      providerStatus: 'SUCCESS',
-                    }),
-                  );
-                  setScreen('escrow-active');
-                }
-              }}
-            />
-            <InfoBanner
-              title="Why it may still say pending"
-              message="A payment is only protected once the provider confirms it and our records show the confirmation. A screenshot or SMS is never enough."
-            />
-          </>
-        )}
-        {activePp && activePp.state === 'DRAFT' && (
-          <>
-            <Text style={styles.mutedText}>
-              Both the buyer and the seller must accept the same terms version before any
-              payment can be made.
-            </Text>
-            {activePp.terms.termsAcceptance.some(a => a.party === 'BUYER') ? (
-              <>
-                <InfoBanner
-                  title={`Waiting for ${escrowCounterparty} to accept`}
-                  message="The seller accepts from the link you send them. This screen moves on by itself once they do."
-                />
-                <PrimaryButton
-                  title="Send the agreement"
-                  onPress={() => openAgreementShare()}
-                />
-                <SecondaryButton title="Check again" onPress={bump} />
-              </>
-            ) : (
-              <PrimaryButton title="Accept terms as buyer" onPress={() => setScreen('escrow-terms')} />
-            )}
-          </>
-        )}
       </>,
       { onBack: goBack },
     );
@@ -2587,91 +2418,35 @@ function AppContent() {
     const viewerParty = shared.view?.counterpartyParty ?? 'SELLER';
     const viewerActor = viewerParty === 'SELLER' ? sellerActor : buyerActor;
     const openLinkActions = linked !== undefined && shared.view !== undefined;
+    const canAccept = openLinkActions && shared.view!.canAccept;
+    const canFulfil = openLinkActions && shared.view!.canFulfil;
     content = page(
-      shared.view?.counterpartyParty === 'SELLER' ? 'AGREEMENT LINK' : 'SHARED AGREEMENT',
+      'SHARED CONTRACT',
       <>
-        <Text style={styles.pageTitle}>
-          {shared.view === undefined
-            ? 'This link is no longer valid'
-            : `Protected payment ${shared.view.humanReference}`}
-        </Text>
-        <Text style={styles.mutedText}>
-          {shared.view === undefined
-            ? 'You are viewing a link someone shared with you.'
-            : `You are viewing this as the ${viewerParty === 'SELLER' ? 'seller' : 'buyer'}. It shows the live record, so whatever you do here happens on the real agreement.`}
-        </Text>
-        {shared.status !== 'ACTIVE' && (
-          <View style={styles.ppWarning}>
-            <Text style={styles.ppWarningText}>
-              {shared.message} ({shared.status.replace('_', ' ').toLowerCase()})
-            </Text>
-          </View>
-        )}
-        {shared.view !== undefined && (
+        {shared.view === undefined || linked === undefined ? (
           <>
-            <View style={styles.ppVerifyHeader}>
-              <Text style={styles.ppVerifyKicker}>
-                {shared.view.currency} · {shared.stateLabel?.toLowerCase() ?? 'agreement'}
-              </Text>
-              <Text style={styles.ppVerifyAmount}>
-                {shared.view.requiredAmount.toLocaleString('en-US')}
-              </Text>
-              <Text style={styles.ppVerifyState}>{shared.statusLine}</Text>
-            </View>
-            <SectionHeading title="Agreement details" />
-            <View style={styles.ppSummaryCard}>
-              <View style={styles.ppSummaryRow}>
-                <View style={styles.ppSummaryItem}>
-                  <Text style={styles.ppSummaryLabel}>STATE</Text>
-                  <Text style={styles.ppSummaryValue}>{shared.stateLabel}</Text>
-                </View>
-                <View style={styles.ppSummaryDivider} />
-                <View style={styles.ppSummaryItem}>
-                  <Text style={styles.ppSummaryLabel}>YOU MAY</Text>
-                  <Text style={styles.ppSummaryValue}>
-                    {shared.view.canAccept
-                      ? 'Accept'
-                      : shared.view.canFulfil
-                        ? 'Update the delivery'
-                        : shared.view.canDispute
-                          ? 'Raise a dispute'
-                          : 'Read only'}
-                  </Text>
-                </View>
-              </View>
-              <View style={styles.ppSummaryDivider} />
-              <View style={styles.ppSummaryItem}>
-                <Text style={styles.ppSummaryLabel}>LINK SENT</Text>
-                <Text style={styles.ppSummaryNote}>
-                  {shared.view.channel} · valid until{' '}
-                  {new Date(shared.view.expiresAt).toLocaleString('en-GB')}
-                </Text>
-              </View>
-              <View style={styles.ppSummaryDivider} />
-              <View style={styles.ppSummaryItem}>
-                <Text style={styles.ppSummaryLabel}>TERMS SNAPSHOT</Text>
-                <Text style={styles.ppSummaryNote}>
-                  v{shared.view.termsVersion} · {shared.view.snapshotFingerprint}
-                </Text>
-              </View>
-            </View>
-            {shared.view.termsSuperseded && (
-              <View style={styles.ppWarning}>
-                <Text style={styles.ppWarningText}>
-                  These terms (v{shared.view.grantedTermsVersion}) have been replaced by a newer
-                  version. Do not act on the copy you were sent — this page shows the current one.
-                </Text>
-              </View>
-            )}
+            <Text style={styles.pageTitle}>This link has closed</Text>
+            <Text style={styles.mutedText}>{shared.message}</Text>
+          </>
+        ) : (
+          <>
+            <Text style={styles.pageTitle}>
+              {linked.terms.orderSnapshot.items[0]?.label ?? 'Protected contract'}
+            </Text>
+            <Text style={styles.mutedText}>
+              TZS {linked.terms.requiredAmount.toLocaleString('en-US')} · you are the{' '}
+              {viewerParty === 'SELLER' ? 'seller' : 'buyer'} on this contract
+            </Text>
+            <EscrowTimeline payment={linked} />
             <InfoBanner
-              title="Not proof of payment"
-              message="A shared link, message or screenshot is supporting information only. Money is protected when the licensed partner confirms it, and that is what this page reflects."
+              title="Where this stands"
+              message={shared.statusLine ?? ''}
             />
 
-            {/* The counterparty's own actions. Each one is the same engine command the seller's
-                app would send; the link is simply how this app reaches them, so nobody has to
-                press a button on behalf of somebody else. */}
-            {openLinkActions && shared.view.canAccept && (
+            {/* The counterparty's own actions. Each one is the same engine command their own app
+                would send; the link is simply how this app reaches them, so nobody has to press a
+                button on behalf of somebody else. */}
+            {canAccept && (
               <>
                 <SectionHeading title="Your move" />
                 <Text style={styles.mutedText}>
@@ -2679,12 +2454,12 @@ function AppContent() {
                   until the buyer pays.
                 </Text>
                 <PrimaryButton
-                  title="Accept these terms"
+                  title="Accept this contract"
                   onPress={() =>
                     runPp(
                       'acceptance from the link',
                       engine.recordAcceptance({
-                        protectedPaymentId: linked!.escrowId,
+                        protectedPaymentId: linked.escrowId,
                         actor: viewerActor,
                         party: viewerParty,
                         channel: 'WEB',
@@ -2697,12 +2472,11 @@ function AppContent() {
               </>
             )}
 
-            {openLinkActions && shared.view.canFulfil && shared.view.state === 'FUNDED_PROTECTED' && (
+            {canFulfil && linked.state === 'FUNDED_PROTECTED' && (
               <>
                 <SectionHeading title="Your move" />
                 <Text style={styles.mutedText}>
-                  The buyer's money is protected. Tell us when the order is on its way — they can
-                  only release the money after delivery has been recorded.
+                  The buyer's money is protected. Tell us when the order is on its way.
                 </Text>
                 <PrimaryButton
                   title="Mark as dispatched"
@@ -2710,7 +2484,7 @@ function AppContent() {
                     runPp(
                       'dispatch from the link',
                       engine.startFulfilment(
-                        envelope(linked!, sellerActor, 'seller dispatched from the link'),
+                        envelope(linked, sellerActor, 'seller dispatched from the link'),
                       ),
                     )
                   }
@@ -2721,25 +2495,25 @@ function AppContent() {
                     const declined = runPp(
                       'decline from the link',
                       engine.sellerDeclines(
-                        envelope(linked!, sellerActor, 'seller cannot fulfil the order'),
+                        envelope(linked, sellerActor, 'seller cannot fulfil the order'),
                       ),
                     );
                     // The refund is an outcome like any other: it still has to be paid out and
                     // closed, and the buyer is waiting for it.
                     if (declined) {
-                      completePayout(engine, linked!.escrowId, runPp);
+                      completePayout(engine, linked.escrowId, runPp);
                     }
                   }}
                 />
               </>
             )}
 
-            {openLinkActions && shared.view.canFulfil && shared.view.state === 'FULFILMENT_IN_PROGRESS' && (
+            {canFulfil && linked.state === 'FULFILMENT_IN_PROGRESS' && (
               <>
                 <SectionHeading title="Your move" />
                 <Text style={styles.mutedText}>
-                  Add the courier reference once the order is delivered. We record it against the
-                  agreement and ask the buyer to confirm.
+                  Add the courier reference once the order is delivered. The buyer is asked to
+                  confirm.
                 </Text>
                 <Field
                   label="Courier tracking reference"
@@ -2758,7 +2532,7 @@ function AppContent() {
                     runPp(
                       'delivery from the link',
                       engine.verifyDelivery({
-                        envelope: envelope(linked!, webhookActor, 'courier delivery record'),
+                        envelope: envelope(linked, webhookActor, 'courier delivery record'),
                         evidenceRef: `COURIER-${reference}`,
                         evidenceSource: 'COURIER',
                         reportedBy: 'INTEGRATED_SYSTEM',
@@ -2774,9 +2548,11 @@ function AppContent() {
                 {engineMessage}
               </Text>
             )}
+            <Text style={styles.ppFinePrint}>
+              This page always shows the live contract. Only your own steps appear here.
+            </Text>
           </>
         )}
-        <SecondaryButton title="Back to sharing" onPress={goBack} />
       </>,
       { onBack: goBack },
     );
@@ -2790,6 +2566,7 @@ function AppContent() {
         onBack={goBack}
         onOpenDispute={() => setScreen('escrow-dispute')}
         onOpenShare={() => openAgreementShare()}
+        onPay={() => (activePp ? payIntoEscrow(activePp) : undefined)}
         onShow={reference => {
           setActivePpId(reference);
           bump();
@@ -4855,17 +4632,6 @@ function NotificationRow({
   );
 }
 
-const STAGE_ORDER: AggregateState[] = [
-  'DRAFT',
-  'PAYMENT_PENDING',
-  'FUNDED_PROTECTED',
-  'FULFILMENT_IN_PROGRESS',
-  'AWAITING_ACCEPTANCE',
-  'OUTCOME_COMMITTED',
-  'EXECUTION_PENDING',
-  'SETTLED',
-];
-
 const CHANNELS: Array<{ id: ShareChannel; label: string; hint: string }> = [
   { id: 'QR', label: 'QR code', hint: 'Show on screen, or print and attach to the parcel' },
   { id: 'WHATSAPP', label: 'WhatsApp', hint: 'Opens WhatsApp with the approved message ready' },
@@ -4899,13 +4665,6 @@ function disputeReasonLabel(code: string): string {
   return DISPUTE_REASONS.find(reason => reason.code === code)?.label ?? code;
 }
 
-const SCOPES: Array<{ id: ShareScope; label: string }> = [
-  { id: 'VIEW_TERMS', label: 'Read only' },
-  { id: 'VIEW_AND_ACCEPT', label: 'Can accept' },
-  { id: 'VIEW_AND_FULFIL', label: 'Can accept + update' },
-  { id: 'VIEW_AND_DISPUTE', label: 'Can dispute' },
-];
-
 /**
  * Agreement sharing. Everything here is a *view* capability: the engine refuses to let a share
  * touch a journal, an allocation or the version, and the rendered copy goes through the same
@@ -4919,7 +4678,6 @@ export type ShareSheetState = {
   ttlSeconds: number;
   scope: ShareScope;
   language: 'en' | 'sw';
-  phone: string;
   issued: IssuedShare | null;
   note: string;
 };
@@ -4949,13 +4707,17 @@ function AgreementShare({
   onBack: () => void;
   onPreview: (token: string) => void;
 }) {
-  const { channel, ttlSeconds, scope, language, phone, issued } = sheet;
+  const { channel, ttlSeconds, scope, language, issued } = sheet;
   const note = sheet.note;
   const setNote = (value: string) => onPatch({ note: value });
 
   const activeChannel = CHANNELS.find(item => item.id === channel)!;
   const live = engine.get(payment.escrowId) ?? payment;
-  const grants = live.shareGrants;
+  // Read the grant back from the record rather than trusting the copy we issued, so a revoked link
+  // cannot keep claiming to be live.
+  const issuedGrant =
+    issued === null ? undefined : live.shareGrants.find(item => item.grantId === issued.grant.grantId);
+  const issuedRevoked = issuedGrant?.revokedAt !== undefined;
 
   const qr = useMemo(() => {
     if (issued === null) {
@@ -4964,13 +4726,7 @@ function AgreementShare({
     return encodeQrPng(issued.uri, { scale: 6, quietZone: 4 });
   }, [issued]);
 
-  const sizing = useMemo(() => smsSegmentCount(issued?.text ?? ''), [issued]);
-
   const issue = () => {
-    if (channel !== 'QR' && phone !== '' && !isValidMsisdn(phone)) {
-      setNote('Enter a reachable number, e.g. 0713 004 551 or +255 713 004 551.');
-      return;
-    }
     const result = engine.shareAgreement({
       envelope: envelope(live, buyerActor, `share via ${channel}`),
       channel,
@@ -4998,9 +4754,9 @@ function AgreementShare({
     if (issued === null) {
       return;
     }
-    // Composed here, not by the engine: the recipient address the user typed is deliberately
-    // never sent to the agreement record, so it must be re-attached only on this device.
-    const launch = buildLaunchUri(channel, issued.text, phone);
+    // No recipient is baked in: the contact is chosen inside WhatsApp or the messaging app, so no
+    // phone number is ever held by this sheet or written to the agreement.
+    const launch = buildLaunchUri(channel, issued.text);
     try {
       await Linking.openURL(launch.uri);
     } catch {
@@ -5034,14 +4790,13 @@ function AgreementShare({
   };
 
   return (
-    <Page title="SHARE AGREEMENT" onBack={onBack}>
-      <Text style={styles.pageTitle}>Send the agreement, not a promise</Text>
+    <Page title="SHARE CONTRACT" onBack={onBack}>
+      <Text style={styles.pageTitle}>Send it to {live.seller.displayName}</Text>
       <Text style={styles.mutedText}>
-        {live.humanReference} · {live.terms.requiredAmount.toLocaleString('en-US')}{' '}
-        {live.currency}
+        {live.seller.displayName} accepts from this link and updates the delivery from it. The money
+        is only paid after they accept.
       </Text>
 
-      <SectionHeading title="How do you want to send it?" />
       <View style={styles.ppSegRow}>
         {CHANNELS.map(item => (
           <Pressable
@@ -5060,58 +4815,10 @@ function AgreementShare({
       </View>
       <Text style={styles.ppHint}>{activeChannel.hint}</Text>
 
-      <SectionHeading title="Link settings" />
-      <View style={styles.ppSegRow}>
-        {TTL_CHOICES.map(item => (
-          <Pressable
-            key={item.seconds}
-            accessibilityRole="button"
-            accessibilityLabel={`Link valid for ${item.label}`}
-            onPress={() => onPatch({ ttlSeconds: item.seconds })}
-            style={[styles.ppChip, ttlSeconds === item.seconds && styles.ppChipActive]}>
-            <Text style={styles.ppChipText}>{item.label}</Text>
-          </Pressable>
-        ))}
-      </View>
-      <View style={styles.ppSegRow}>
-        {SCOPES.map(item => (
-          <Pressable
-            key={item.id}
-            accessibilityRole="button"
-            accessibilityLabel={`Scope ${item.label}`}
-            onPress={() => onPatch({ scope: item.id })}
-            style={[styles.ppChip, scope === item.id && styles.ppChipActive]}>
-            <Text style={styles.ppChipText}>{item.label}</Text>
-          </Pressable>
-        ))}
-      </View>
-      <View style={styles.ppSegRow}>
-        {(['en', 'sw'] as const).map(code => (
-          <Pressable
-            key={code}
-            accessibilityRole="button"
-            accessibilityLabel={`Message language ${code === 'en' ? 'English' : 'Kiswahili'}`}
-            onPress={() => onPatch({ language: code })}
-            style={[styles.ppChip, language === code && styles.ppChipActive]}>
-            <Text style={styles.ppChipText}>{code === 'en' ? 'English' : 'Kiswahili'}</Text>
-          </Pressable>
-        ))}
-      </View>
-      <Text style={styles.ppHint}>
-        {shareScopeLabel(scope)} · the link always shows the current state of the agreement
-      </Text>
-
-      {channel !== 'QR' && (
-        <Field
-          label="Recipient number (optional)"
-          value={phone}
-          onChangeText={value => onPatch({ phone: value })}
-          placeholder="0713 004 551"
-          keyboardType="phone-pad"
-        />
-      )}
-
-      <PrimaryButton title="Create share link" onPress={issue} />
+      <PrimaryButton
+        title={issued === null ? 'Create link' : 'Create another link'}
+        onPress={issue}
+      />
 
       {note !== '' && (
         <Text accessibilityRole="alert" style={styles.errorMessage}>
@@ -5121,31 +4828,22 @@ function AgreementShare({
 
       {issued !== null && qr !== null && (
         <>
-          {channel === 'QR' && (
-            <>
-              <SectionHeading title="Show this code" />
-              <View style={styles.ppQrCard}>
-                <Image
-                  accessibilityLabel={`QR code for ${issued.uri}`}
-                  source={{ uri: qr.dataUri }}
-                  style={styles.ppQrImage}
-                  resizeMode="contain"
-                />
-                <Text style={styles.ppQrCaption}>{issued.text}</Text>
-              </View>
-            </>
+          {channel === 'QR' ? (
+            <View style={styles.ppQrCard}>
+              <Image
+                accessibilityLabel={`QR code for ${issued.uri}`}
+                source={{ uri: qr.dataUri }}
+                style={styles.ppQrImage}
+                resizeMode="contain"
+              />
+              <Text style={styles.ppQrCaption}>{issued.text}</Text>
+            </View>
+          ) : (
+            <View style={styles.ppBubble}>
+              <Text style={styles.ppBubbleText}>{issued.text}</Text>
+              <Text style={styles.ppBubbleLink}>{issued.uri}</Text>
+            </View>
           )}
-          <SectionHeading title={channel === 'QR' ? 'The link' : 'Message preview'} />
-          <View style={styles.ppBubble}>
-            <Text style={styles.ppBubbleText}>{issued.text}</Text>
-            <Text style={styles.ppBubbleLink}>{issued.uri}</Text>
-          </View>
-          <Text style={styles.ppMetaLine}>
-            {issued.templateId} · expires{' '}
-            {new Date(issued.grant.expiresAt).toLocaleString('en-GB')} ·{' '}
-            {sizing.encoding === 'UCS-2' ? 'UCS-2' : 'GSM-7'} {sizing.chars} chars /{' '}
-            {sizing.segments} segment{sizing.segments === 1 ? '' : 's'}
-          </Text>
 
           <View style={styles.ppActionRow}>
             {channel !== 'QR' && (
@@ -5161,68 +4859,42 @@ function AgreementShare({
               onPress={() => onPreview(issued.grant.token)}
             />
           </View>
+
+          <View style={styles.ppGrantRow}>
+            <View style={styles.ppGrantBody}>
+              <Text style={styles.ppGrantTitle}>
+                {issuedRevoked ? 'Link revoked' : 'Link is live'}
+              </Text>
+              <Text style={styles.ppGrantMeta}>
+                {issuedRevoked
+                  ? 'Nobody can open it now'
+                  : `Expires ${new Date(issued.grant.expiresAt).toLocaleString('en-GB')}`}
+              </Text>
+            </View>
+            {!issuedRevoked && (
+              <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Revoke this link"
+              onPress={() => {
+                const outcome = engine.revokeShareGrant({
+                  envelope: envelope(engine.get(payment.escrowId)!, buyerActor, 'revoke share'),
+                  grantId: issued.grant.grantId,
+                  deviceOrSessionEvidence: 'device:airlipa-app',
+                });
+                if (!outcome.ok) {
+                  setNote(outcome.rejection?.message ?? 'Could not revoke.');
+                  return;
+                }
+                setNote('Link revoked.');
+                onRefresh();
+              }}
+              style={styles.ppRevoke}>
+              <Text style={styles.ppRevokeText}>REVOKE</Text>
+            </Pressable>
+            )}
+          </View>
         </>
       )}
-
-      {grants.length > 0 && (
-        <>
-          <SectionHeading title="Links you have sent" />
-          {grants.map(grant => {
-            const usable = isGrantUsable(grant, engine.isoNow());
-            return (
-              <View key={grant.grantId} style={styles.ppGrantRow}>
-                <View style={styles.ppGrantBody}>
-                  <Text style={styles.ppGrantTitle}>
-                    {grant.channel} · {shareScopeLabel(grant.scope)}
-                  </Text>
-                  <Text style={styles.ppGrantMeta}>
-                    {new Date(grant.issuedAt).toLocaleString('en-GB')} →{' '}
-                    {new Date(grant.expiresAt).toLocaleString('en-GB')}
-                  </Text>
-                </View>
-                <Text style={[styles.ppGrantStatus, usable && styles.ppGrantStatusActive]}>
-                  {grant.revokedAt !== undefined ? 'REVOKED' : usable ? 'ACTIVE' : 'EXPIRED'}
-                </Text>
-                {usable && (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Revoke ${grant.channel} link`}
-                    onPress={() => {
-                      const outcome = engine.revokeShareGrant({
-                        envelope: envelope(engine.get(payment.escrowId)!, buyerActor, 'revoke share'),
-                        grantId: grant.grantId,
-                        deviceOrSessionEvidence: 'device:airlipa-app',
-                      });
-                      if (!outcome.ok) {
-                        setNote(outcome.rejection?.message ?? 'Could not revoke.');
-                      }
-                      // A revocation that does not show up in the list reads as a link that is
-                      // still live, which is the one thing this row must never imply.
-                      onRefresh();
-                    }}
-                    style={styles.ppRevoke}>
-                    <Text style={styles.ppRevokeText}>REVOKE</Text>
-                  </Pressable>
-                )}
-              </View>
-            );
-          })}
-        </>
-      )}
-
-      <InfoBanner
-        title="What this link is"
-        message="A way for someone to read the agreement you are both bound by, and — with this scope — to accept it and update the delivery from their own phone. The message is never the record; this page always shows the live one."
-      />
-      <InfoBanner
-        title="What this link is not"
-        message="It is not proof of payment, not a receipt and not a wallet. It does not move money, and it never changes the agreement. It expires, and you can revoke it at any time."
-      />
-      <Text style={styles.ppLegalNote}>
-        The link contains a capability token only — no phone numbers, account references or
-        identity details. The recipient number you type stays on your device and is never written
-        to the agreement’s audit trail.
-      </Text>
     </Page>
   );
 }
@@ -5234,8 +4906,6 @@ function PpListCard({
   payment: ProtectedPayment;
   onPress: () => void;
 }) {
-  const stage = stageFor(payment.state);
-  const held = payment.allocations.unallocatedProtected;
   const frozen = payment.allocations.disputeFrozen;
   return (
     <Pressable
@@ -5245,11 +4915,12 @@ function PpListCard({
       style={styles.ppListCard}>
       <View style={styles.ppListTop}>
         <Text style={styles.ppListRef}>{payment.humanReference}</Text>
-        <Text style={styles.ppListState}>{stage.label.toUpperCase()}</Text>
+        <Text style={styles.ppListState}>{ESCROW_BADGE[payment.state]}</Text>
       </View>
       <Text style={styles.ppListTitle}>{payment.terms.orderSnapshot.items[0]?.label ?? 'Order'}</Text>
       <Text style={styles.ppListAmount}>
-        {held > 0 ? `TZS ${held.toLocaleString('en-US')} protected` : stage.customerCopy}
+        TZS {payment.terms.requiredAmount.toLocaleString('en-US')} ·{' '}
+        {ESCROW_BADGE[payment.state].toLowerCase()}
       </Text>
       {frozen > 0 && (
         <Text style={styles.ppListFrozen}>
@@ -5257,58 +4928,6 @@ function PpListCard({
         </Text>
       )}
     </Pressable>
-  );
-}
-
-function StateRail({ state }: { state: AggregateState }) {
-  const index = STAGE_ORDER.indexOf(state);
-  const offTrack = index === -1;
-  return (
-    <View style={styles.ppRail}>
-      {STAGE_ORDER.map((stageState, stageIndex) => {
-        const reached = !offTrack && stageIndex <= index;
-        const isCurrent = !offTrack && stageIndex === index;
-        return (
-          <View key={stageState} style={styles.ppRailItem}>
-            <View
-              style={[
-                styles.ppRailDot,
-                reached && styles.ppRailDotReached,
-                isCurrent && styles.ppRailDotCurrent,
-              ]}
-            />
-            {stageIndex < STAGE_ORDER.length - 1 && (
-              <View style={[styles.ppRailLine, reached && styles.ppRailLineReached]} />
-            )}
-          </View>
-        );
-      })}
-      <Text style={styles.ppRailCaption}>
-        {offTrack ? stageFor(state).label.toUpperCase() : `${index + 1} of ${STAGE_ORDER.length} · ${stageFor(state).label}`}
-      </Text>
-    </View>
-  );
-}
-
-function DimensionGrid({ dimensions }: { dimensions: Dimensions }) {
-  const rows: Array<[string, string]> = [
-    ['Agreement', dimensions.agreement],
-    ['Funding', dimensions.funding],
-    ['Fulfilment', dimensions.fulfilment],
-    ['Dispute', dimensions.dispute],
-    ['Allocation', dimensions.allocation],
-    ['Transfer', dimensions.transfer],
-    ['Reconciliation', dimensions.reconciliation],
-  ];
-  return (
-    <View style={styles.ppDimGrid}>
-      {rows.map(([label, value]) => (
-        <View key={label} style={styles.ppDimRow}>
-          <Text style={styles.ppDimLabel}>{label.toUpperCase()}</Text>
-          <Text style={styles.ppDimValue}>{value}</Text>
-        </View>
-      ))}
-    </View>
   );
 }
 
@@ -5418,6 +5037,165 @@ function completePayout(
   report('settlement', engine.settle(envelope(current, schedulerActor, 'all legs final')));
 }
 
+/**
+ * The state as a buyer would say it, rather than as the engine names it.
+ *
+ * 'OUTCOME_COMMITTED' and 'EXECUTION_PENDING' both read as "releasing" because the difference
+ * between them is our transfer machinery, not something the buyer does or needs to understand.
+ */
+const ESCROW_BADGE: Record<AggregateState, string> = {
+  DRAFT: 'WAITING FOR THE SELLER',
+  PAYMENT_PENDING: 'READY TO PAY',
+  FUNDED_PROTECTED: 'MONEY IN ESCROW',
+  FULFILMENT_IN_PROGRESS: 'ON ITS WAY',
+  AWAITING_ACCEPTANCE: 'YOUR DECISION',
+  DISPUTE_FROZEN: 'DISPUTE OPEN',
+  OUTCOME_COMMITTED: 'RELEASING',
+  EXECUTION_PENDING: 'RELEASING',
+  EXECUTION_EXCEPTION: 'UNDER REVIEW',
+  FUNDING_EXCEPTION: 'UNDER REVIEW',
+  CANCELLED: 'CANCELLED',
+  EXPIRED: 'EXPIRED',
+  SETTLED: 'COMPLETED',
+};
+
+/** Where the contract stands, in the only six steps a buyer has to follow. */
+type EscrowStepStatus = 'done' | 'current' | 'todo';
+
+type EscrowStep = {
+  key: string;
+  label: string;
+  detail: string;
+  status: EscrowStepStatus;
+};
+
+/** Index of the step a state sits on; 6 means every step is behind us. */
+const ESCROW_STEP_CURSOR: Record<AggregateState, number> = {
+  DRAFT: 1,
+  PAYMENT_PENDING: 2,
+  FUNDING_EXCEPTION: 2,
+  EXPIRED: 2,
+  FUNDED_PROTECTED: 3,
+  FULFILMENT_IN_PROGRESS: 4,
+  AWAITING_ACCEPTANCE: 5,
+  OUTCOME_COMMITTED: 5,
+  EXECUTION_PENDING: 5,
+  EXECUTION_EXCEPTION: 5,
+  DISPUTE_FROZEN: 5,
+  CANCELLED: 1,
+  SETTLED: 6,
+};
+
+/**
+ * The timeline, worked out from the aggregate itself.
+ *
+ * Six plain steps, one of them "yours" at a time. Everything the engine tracks that a buyer cannot
+ * act on - funding intents, payout legs, provider results, custody matching - stays out of this: it
+ * is our problem, not theirs, and putting it on screen is what made the flow unreadable.
+ */
+function escrowSteps(payment: ProtectedPayment): EscrowStep[] {
+  const cursor =
+    payment.state === 'DISPUTE_FROZEN'
+      ? ESCROW_STEP_CURSOR[payment.preDisputeState ?? 'AWAITING_ACCEPTANCE']
+      : ESCROW_STEP_CURSOR[payment.state];
+  const seller = payment.seller.displayName;
+  const sellerAccepted = payment.terms.termsAcceptance.some(a => a.party === 'SELLER');
+  const refunded = payment.allocations.buyerRefundAllocated;
+  const paidOut = payment.allocations.merchantAllocated;
+
+  const drafts: Array<{ key: string; label: string; done: string; now: string }> = [
+    {
+      key: 'created',
+      label: 'Contract created',
+      done: new Date(payment.createdAt).toLocaleDateString('en-GB', {
+        day: 'numeric',
+        month: 'short',
+      }),
+      now: '',
+    },
+    {
+      key: 'accepted',
+      label: sellerAccepted ? `${seller} accepted` : `${seller} accepts the contract`,
+      done: 'Accepted from the link you shared',
+      now: `Waiting for ${seller} to open the link`,
+    },
+    {
+      key: 'funded',
+      label: 'Money in escrow',
+      done: `TZS ${payment.funding.confirmedFundingAmount.toLocaleString('en-US')} held for you`,
+      now: 'Waiting for your payment',
+    },
+    {
+      key: 'dispatched',
+      label: 'Order on its way',
+      done: `Dispatched by ${seller}`,
+      now: `Waiting for ${seller} to dispatch`,
+    },
+    {
+      key: 'delivered',
+      label: 'Delivered',
+      done: 'Delivery recorded',
+      now: `Waiting for ${seller} to record delivery`,
+    },
+    {
+      key: 'released',
+      label: refunded > 0 ? 'Money back to you' : 'Money released to the seller',
+      done:
+        refunded > 0
+          ? `TZS ${refunded.toLocaleString('en-US')} refunded to you`
+          : `TZS ${paidOut.toLocaleString('en-US')} sent to ${seller}`,
+      now: 'You release it once you have the item',
+    },
+  ];
+
+  return drafts.map((step, index) => ({
+    key: step.key,
+    label: step.label,
+    detail: index < cursor ? step.done : index === cursor ? step.now : '',
+    status: index < cursor ? 'done' : index === cursor ? 'current' : 'todo',
+  }));
+}
+
+function EscrowTimeline({ payment }: { payment: ProtectedPayment }) {
+  const steps = escrowSteps(payment);
+  return (
+    <View style={styles.ppTimeline}>
+      {steps.map((step, index) => (
+        <View key={step.key} style={styles.ppTimelineRow} testID={`escrow-step-${step.key}`}>
+          <View style={styles.ppTimelineGutter}>
+            <View
+              style={[
+                styles.ppTimelineDot,
+                step.status === 'done' && styles.ppTimelineDotDone,
+                step.status === 'current' && styles.ppTimelineDotCurrent,
+              ]}
+            />
+            {index < steps.length - 1 && (
+              <View
+                style={[
+                  styles.ppTimelineLine,
+                  step.status === 'done' && styles.ppTimelineLineDone,
+                ]}
+              />
+            )}
+          </View>
+          <View style={styles.ppTimelineCopy}>
+            <Text
+              style={[
+                styles.ppTimelineLabel,
+                step.status === 'current' && styles.ppTimelineLabelCurrent,
+                step.status === 'todo' && styles.ppTimelineLabelTodo,
+              ]}>
+              {step.label}
+            </Text>
+            {step.detail !== '' && <Text style={styles.ppTimelineDetail}>{step.detail}</Text>}
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 function PpDetail({
   payment,
   engine,
@@ -5426,6 +5204,7 @@ function PpDetail({
   onBack,
   onOpenDispute,
   onOpenShare,
+  onPay,
   onShow,
 }: {
   payment: ProtectedPayment;
@@ -5435,49 +5214,35 @@ function PpDetail({
   onBack: () => void;
   onOpenDispute: () => void;
   onOpenShare: () => void;
+  onPay: () => void;
   onShow: (id: string) => void;
 }) {
-  const stage = stageFor(payment.state);
+  const seller = payment.seller.displayName;
+  const item = payment.terms.orderSnapshot.items[0]?.label ?? 'Protected contract';
+  const amount = payment.terms.requiredAmount;
   const held = payment.allocations.unallocatedProtected;
-  const frozen = payment.allocations.disputeFrozen;
-  const released = payment.allocations.merchantAllocated;
-  const refunded = payment.allocations.buyerRefundAllocated;
   const stepUp = { ...buyerActor, stepUpAuthenticated: true };
   const refresh = () => engine.get(payment.escrowId)!;
-
   const eligible = engine.releaseEligibility(payment.escrowId);
-  const buyerHasAccepted = payment.terms.termsAcceptance.some(a => a.party === 'BUYER');
+  const fees = payment.state === 'PAYMENT_PENDING' ? engine.feeBreakdown(payment.escrowId) : null;
+  const canShare =
+    payment.state === 'DRAFT' ||
+    payment.state === 'PAYMENT_PENDING' ||
+    payment.state === 'FUNDED_PROTECTED' ||
+    payment.state === 'FULFILMENT_IN_PROGRESS';
 
   return (
-    <Page title="PROTECTED PAYMENT" onBack={onBack}>
-      <View style={styles.ppHead}>
-        <Text style={styles.ppHeadRef}>{payment.humanReference}</Text>
-        <Text style={styles.ppHeadState}>{stage.label.toUpperCase()}</Text>
-      </View>
-      <Text style={styles.pageTitle}>
-        {payment.terms.orderSnapshot.items[0]?.label ?? 'Protected payment'}
-      </Text>
-      <Text style={styles.mutedText}>
-        With {payment.seller.displayName} · agreed {new Date(payment.createdAt).toLocaleDateString()}
-      </Text>
-      <StateRail state={payment.state} />
-      <View style={styles.ppStatusCard}>
-        <Text style={styles.ppStatusCopy}>{customerStatusLine(payment, 'BUYER')}</Text>
-        {payment.state !== 'AWAITING_ACCEPTANCE' && payment.state !== 'DISPUTE_FROZEN' && (
-          <Text style={styles.ppStatusSub}>{stage.customerCopy}</Text>
-        )}
+    <Page title="ESCROW" onBack={onBack}>
+      <View style={styles.ppHubCard}>
+        <Text style={styles.ppHubState}>{ESCROW_BADGE[payment.state]}</Text>
+        <Text style={styles.ppHubTitle}>{item}</Text>
+        <Text style={styles.ppHubAmount}>TZS {amount.toLocaleString('en-US')}</Text>
+        <Text style={styles.ppHubMeta}>
+          With {seller} · {payment.humanReference}
+        </Text>
       </View>
 
-      <SectionHeading title="Money position" />
-      <View style={styles.ppAmountGrid}>
-        <PpAmount label="PROTECTED" value={held} accent />
-        <PpAmount label="FROZEN" value={frozen} />
-        <PpAmount label="RELEASED TO SELLER" value={released} />
-        <PpAmount label="BACK TO YOU" value={refunded} />
-      </View>
-      <Text style={styles.ppConservation}>
-        Confirmed funding TZS {payment.funding.confirmedFundingAmount.toLocaleString('en-US')}
-      </Text>
+      <EscrowTimeline payment={payment} />
 
       {message !== '' && (
         <Text accessibilityRole="alert" style={styles.errorMessage}>
@@ -5485,71 +5250,38 @@ function PpDetail({
         </Text>
       )}
 
-      <SectionHeading title="What you can do" />
-      {/* Only the buyer's own moves are buttons. Accepting for the seller, dispatching, recording
-          courier evidence, analyst decisions and payouts all belong to somebody else - the seller in
-          their app, our operations team in ours - so this screen reports them as state and never
-          offers them as taps. PpWaitingNotice says who is acting and what happens next. */}
-      {buyerHasAccepted === false && payment.state === 'DRAFT' && (
-        <PpAction
-          label="Accept terms as buyer"
-          onPress={() =>
-            onAction(
-              'accept terms',
-              engine.recordAcceptance({
-                protectedPaymentId: payment.escrowId,
-                actor: buyerActor,
-                party: 'BUYER',
-                channel: 'APP',
-                language: 'en',
-                deviceOrSessionEvidence: 'device:airlipa-app',
-              }),
-            )
-          }
-        />
-      )}
-      {buyerHasAccepted && payment.state === 'DRAFT' && (
-        <PpAction
-          label={`Send ${payment.seller.displayName} the agreement link`}
-          onPress={onOpenShare}
-        />
-      )}
-      {payment.state === 'PAYMENT_PENDING' && (
-        <PpAction
-          label={`Pay TZS ${payment.terms.requiredAmount.toLocaleString('en-US')}`}
-          onPress={() => {
-            if (
-              !onAction(
-                'initiate funding',
-                engine.markFundingInitiated({
-                  ...envelope(refresh(), buyerActor, 'buyer pays'),
-                  intentId: `INT-${payment.humanReference}`,
-                }),
-              )
-            ) {
-              return;
-            }
-            const pending = refresh();
-            onAction(
-              'provider confirmation',
-              engine.confirmFunding({
-                envelope: envelope(pending, webhookActor, 'provider webhook'),
-                providerReference: `PRV-${payment.humanReference}`,
-                providerEventId: `PEV-${payment.humanReference}`,
-                authenticated: true,
-                amount: payment.terms.requiredAmount,
-                currency: 'TZS',
-                payerReference: BUYER.partyId,
-                providerStatus: 'SUCCESS',
-              }),
-            );
-          }}
-        />
+      {/* Only the buyer's own moves are buttons: pay, and later release. Accepting for the seller,
+          dispatching, courier evidence, analyst decisions and payouts all belong to somebody else,
+          so they are never offered as taps here. */}
+      {fees !== null && (
+        <>
+          {/* Fees before the money moves, in the three lines the buyer will be charged against. */}
+          <View style={styles.ppFeeCard}>
+            <View style={styles.ppFeeRow}>
+              <Text style={styles.ppFeeLabel}>You pay</Text>
+              <Text style={styles.ppFeeValue}>TZS {fees.gross.toLocaleString('en-US')}</Text>
+            </View>
+            <View style={styles.ppFeeRow}>
+              <Text style={styles.ppFeeLabel}>Fee</Text>
+              <Text style={styles.ppFeeValue}>
+                TZS {(fees.gross - fees.merchant).toLocaleString('en-US')}
+              </Text>
+            </View>
+            <View style={styles.ppFeeDivider} />
+            <View style={styles.ppFeeRow}>
+              <Text style={styles.ppFeeLabel}>{seller} receives</Text>
+              <Text style={styles.ppFeeValueStrong}>
+                TZS {fees.merchant.toLocaleString('en-US')}
+              </Text>
+            </View>
+          </View>
+          <PrimaryButton title={`Pay TZS ${amount.toLocaleString('en-US')}`} onPress={onPay} />
+        </>
       )}
       {payment.state === 'AWAITING_ACCEPTANCE' && (
         <>
-          <PpAction
-            label={`Confirm delivery and release TZS ${held.toLocaleString('en-US')}`}
+          <PrimaryButton
+            title={`Release TZS ${held.toLocaleString('en-US')} to ${seller}`}
             onPress={() => {
               // The release is the buyer's last act. Everything after it - the payout legs, the
               // provider's confirmations, the custody match, closing the agreement - is our side of
@@ -5558,107 +5290,76 @@ function PpDetail({
               if (
                 onAction(
                   'release',
-                  engine.buyerRelease(
-                    envelope(refresh(), stepUp, 'BUYER_CONFIRMED_DELIVERY'),
-                  ),
+                  engine.buyerRelease(envelope(refresh(), stepUp, 'BUYER_CONFIRMED_DELIVERY')),
                 )
               ) {
                 completePayout(engine, payment.escrowId, onAction);
               }
             }}
           />
-          {!eligible.eligible && (
-            <Text style={styles.ppBlockedReason}>{eligible.reason}</Text>
-          )}
-          <PpAction label="Something is wrong — raise a dispute" tone="danger" onPress={onOpenDispute} />
+          {!eligible.eligible && <Text style={styles.ppBlockedReason}>{eligible.reason}</Text>}
+          <SecondaryButton title="Something is wrong — raise a dispute" onPress={onOpenDispute} />
         </>
       )}
-      {payment.state === 'DISPUTE_FROZEN' && payment.dimensions.dispute !== 'DECIDED' && (
-        <PpAction
-          label="Withdraw the dispute"
-          tone="ghost"
-          onPress={() =>
-            onAction(
-              'withdraw dispute',
-              engine.withdrawDispute(envelope(refresh(), buyerActor, 'resolved with seller')),
-            )
-          }
-        />
-      )}
 
-      <PpWaitingNotice payment={payment} />
+      {/* The timeline already says who the ball is with, so the plain-sentence notice is only for
+          the states a step cannot describe on its own: a frozen case, a payout in flight, or a
+          provider result we are still verifying. */}
+      {(payment.state === 'DISPUTE_FROZEN' ||
+        payment.state === 'OUTCOME_COMMITTED' ||
+        payment.state === 'EXECUTION_PENDING' ||
+        payment.state === 'EXECUTION_EXCEPTION' ||
+        payment.state === 'FUNDING_EXCEPTION') && <PpWaitingNotice payment={payment} />}
+
+      {payment.dispute && (
+        <View style={styles.ppDisputeCard}>
+          <Text style={styles.ppDisputeRef}>{payment.dispute.caseReference}</Text>
+          <Text style={styles.ppDisputeMeta}>
+            {payment.dispute.state === 'DECIDED' ? 'Decided' : 'Under review'} ·{' '}
+            {disputeReasonLabel(payment.dispute.reasonCode)}
+          </Text>
+          <Text style={styles.ppDisputeAmount}>
+            TZS {payment.dispute.disputedAmount.toLocaleString('en-US')} frozen
+          </Text>
+          {payment.dispute.description !== '' && (
+            <Text style={styles.ppDisputeDetail}>{payment.dispute.description}</Text>
+          )}
+          {payment.dispute.decision && (
+            <Text style={styles.ppDisputeDecision}>
+              Seller TZS {payment.dispute.decision.sellerAmount.toLocaleString('en-US')} · you TZS{' '}
+              {payment.dispute.decision.buyerAmount.toLocaleString('en-US')}
+            </Text>
+          )}
+          {payment.state === 'DISPUTE_FROZEN' && payment.dimensions.dispute !== 'DECIDED' && (
+            <SecondaryButton
+              title="Withdraw the dispute"
+              onPress={() =>
+                onAction(
+                  'withdraw dispute',
+                  engine.withdrawDispute(envelope(refresh(), buyerActor, 'resolved with seller')),
+                )
+              }
+            />
+          )}
+        </View>
+      )}
 
       {payment.state === 'SETTLED' && (
         <InfoBanner
-          title="Settled and reconciled"
-          message="Every transfer leg is final and the custody statement matched. A later complaint would open a linked recovery case rather than change this record."
+          title="Complete"
+          message="The money has been paid out and this contract is closed."
         />
       )}
       {(payment.state === 'CANCELLED' || payment.state === 'EXPIRED') && (
         <InfoBanner
           title={payment.state === 'CANCELLED' ? 'Cancelled' : 'Expired'}
-          message="No money moved. You can start a new agreement at any time."
+          message="No money moved. You can start a new contract at any time."
         />
       )}
 
-      {payment.dispute && (
-        <>
-          <SectionHeading title="Dispute case" />
-          <View style={styles.ppDisputeCard}>
-            <Text style={styles.ppDisputeRef}>{payment.dispute.caseReference}</Text>
-            <Text style={styles.ppDisputeMeta}>
-              {payment.dispute.state === 'DECIDED' ? 'Decided' : 'Under review'} ·{' '}
-              {disputeReasonLabel(payment.dispute.reasonCode)}
-            </Text>
-            <Text style={styles.ppDisputeAmount}>
-              TZS {payment.dispute.disputedAmount.toLocaleString('en-US')} frozen
-            </Text>
-            {payment.dispute.description !== '' && (
-              <Text style={styles.ppDisputeDetail}>{payment.dispute.description}</Text>
-            )}
-            {payment.dispute.decision && (
-              <Text style={styles.ppDisputeDecision}>
-                Decision · {payment.dispute.decision.outcome} · seller{' '}
-                {payment.dispute.decision.sellerAmount.toLocaleString('en-US')} / buyer{' '}
-                {payment.dispute.decision.buyerAmount.toLocaleString('en-US')}
-                {payment.dispute.decision.checkedBy
-                  ? ` · checked by ${payment.dispute.decision.checkedBy}`
-                  : ' · no checker required'}
-              </Text>
-            )}
-          </View>
-        </>
-      )}
-
-      {payment.payables.length > 0 && (
-        <>
-          <SectionHeading title="Payables and legs" />
-          {payment.payables.map(payable => (
-            <View key={payable.payableId} style={styles.ppPayable}>
-              <Text style={styles.ppPayableLabel}>
-                {payable.purpose.replace(/_/g, ' ').toLowerCase()}
-              </Text>
-              <Text style={styles.ppPayableAmount}>
-                TZS {payable.grossAmount.toLocaleString('en-US')}
-              </Text>
-              <Text style={styles.ppPayableState}>{payable.state}</Text>
-            </View>
-          ))}
-        </>
-      )}
-
-      <SectionHeading title="Engine state dimensions" />
-      <DimensionGrid dimensions={payment.dimensions} />
-      {payment.reconciliationCase && (
-        <InfoBanner
-          title={`Reconciliation case ${payment.reconciliationCase.caseId}`}
-          message={`${payment.reconciliationCase.cause} · TZS ${payment.reconciliationCase.differenceAmount.toLocaleString('en-US')} · owner ${payment.reconciliationCase.owner}${payment.reconciliationCase.resolvedAt ? ' · resolved' : ''}`}
-        />
-      )}
-      <SecondaryButton title="Share this agreement" onPress={onOpenShare} />
-      <View style={styles.ppFooterSpacer} />
+      {canShare && <SecondaryButton title="Send the contract link" onPress={onOpenShare} />}
       <LinkButton
-        title="Back to all protected payments"
+        title="All contracts"
         onPress={() => {
           onShow(payment.escrowId);
           onBack();
@@ -5668,14 +5369,6 @@ function PpDetail({
   );
 }
 
-/**
- * What the buyer is told while somebody else is holding the ball.
- *
- * The seller accepts, dispatches and hands over courier details from their own app; the payout legs
- * and the custody match belong to operations. None of that is a tap on this screen, so each of those
- * states gets one plain sentence about who acted and what the buyer should expect - never a button
- * labelled with somebody else's job.
- */
 function PpWaitingNotice({ payment }: { payment: ProtectedPayment }) {
   const seller = payment.seller.displayName;
   let title = '';
@@ -5730,25 +5423,6 @@ function PpWaitingNotice({ payment }: { payment: ProtectedPayment }) {
       return null;
   }
   return <InfoBanner title={title} message={message} />;
-}
-
-function PpAmount({
-  label,
-  value,
-  accent,
-}: {
-  label: string;
-  value: number;
-  accent?: boolean;
-}) {
-  return (
-    <View style={styles.ppAmountCell}>
-      <Text style={styles.ppAmountLabel}>{label}</Text>
-      <Text style={[styles.ppAmountValue, accent && styles.ppAmountValueAccent]}>
-        {value.toLocaleString('en-US')}
-      </Text>
-    </View>
-  );
 }
 
 
@@ -6115,8 +5789,6 @@ const DOCK_SECTION: Partial<Record<Screen, Screen>> = {
   'send-receipt': 'send-recipient',
   escrow: 'escrow',
   'escrow-create': 'escrow',
-  'escrow-terms': 'escrow',
-  'escrow-review': 'escrow',
   'escrow-active': 'escrow',
   'escrow-dispute': 'escrow',
   'escrow-share': 'escrow',
@@ -8444,12 +8116,6 @@ const styles = StyleSheet.create({
     letterSpacing: -0.4,
     marginTop: 6,
   },
-  ppSummaryNote: {
-    color: colors.whiteFaint,
-    fontSize: 11,
-    lineHeight: 16,
-    marginTop: 14,
-  },
   ppListCard: {
     backgroundColor: colors.surface,
     borderRadius: 14,
@@ -8492,121 +8158,136 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     marginTop: 4,
   },
-  ppHead: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+  ppHubCard: {
+    backgroundColor: colors.ink,
+    borderRadius: 18,
+    padding: 20,
     marginTop: 14,
   },
-  ppHeadRef: {
-    color: colors.muted,
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 1.4,
-  },
-  ppHeadState: {
-    color: colors.clay,
-    fontSize: 11,
+  ppHubState: {
+    color: colors.gold,
+    fontSize: 10,
     fontWeight: '800',
     letterSpacing: 1.6,
   },
-  ppRail: {
+  ppHubTitle: {
+    color: colors.surface,
+    fontSize: 24,
+    lineHeight: 30,
+    fontWeight: '700',
+    marginTop: 10,
+  },
+  ppHubAmount: {
+    color: colors.surface,
+    fontSize: 28,
+    fontWeight: '800',
+    marginTop: 12,
+  },
+  ppHubMeta: {
+    color: colors.whiteSoft,
+    fontSize: 12,
+    marginTop: 8,
+  },
+  ppTimeline: {
+    marginTop: 22,
+  },
+  ppTimelineRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    marginTop: 18,
   },
-  ppRailItem: {
-    flexDirection: 'row',
+  ppTimelineGutter: {
+    width: 24,
     alignItems: 'center',
   },
-  ppRailDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: colors.creamDeep,
-    borderWidth: 1,
-    borderColor: colors.inkHairline,
-  },
-  ppRailDotReached: {
-    backgroundColor: colors.ink,
-    borderColor: colors.ink,
-  },
-  ppRailDotCurrent: {
-    backgroundColor: colors.clay,
-    borderColor: colors.clay,
+  ppTimelineDot: {
     width: 14,
     height: 14,
     borderRadius: 7,
+    borderWidth: 2,
+    borderColor: colors.inkHairline,
+    backgroundColor: colors.surface,
+    marginTop: 2,
   },
-  ppRailLine: {
-    width: 18,
-    height: 2,
-    backgroundColor: colors.creamDeep,
+  ppTimelineDotDone: {
+    backgroundColor: colors.ink,
+    borderColor: colors.ink,
   },
-  ppRailLineReached: {
+  ppTimelineDotCurrent: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: colors.clay,
+    borderColor: colors.clay,
+  },
+  ppTimelineLine: {
+    flex: 1,
+    width: 2,
+    minHeight: 26,
+    backgroundColor: colors.inkHairline,
+    marginVertical: 3,
+  },
+  ppTimelineLineDone: {
     backgroundColor: colors.ink,
   },
-  ppRailCaption: {
-    width: '100%',
-    color: colors.muted,
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 1.2,
-    marginTop: 10,
+  ppTimelineCopy: {
+    flex: 1,
+    paddingLeft: 14,
+    paddingBottom: 18,
   },
-  ppStatusCard: {
-    backgroundColor: colors.cream,
-    borderLeftWidth: 3,
-    borderLeftColor: colors.clay,
-    borderRadius: 10,
-    padding: 16,
-    marginTop: 16,
-  },
-  ppStatusCopy: {
+  ppTimelineLabel: {
     color: colors.ink,
     fontSize: 15,
-    lineHeight: 22,
+    fontWeight: '600',
+  },
+  ppTimelineLabelCurrent: {
+    color: colors.clay,
+    fontWeight: '800',
+  },
+  ppTimelineLabelTodo: {
+    color: colors.muted,
     fontWeight: '500',
   },
-  ppStatusSub: {
+  ppTimelineDetail: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 3,
+  },
+  ppFeeCard: {
+    backgroundColor: colors.cream,
+    borderRadius: 14,
+    padding: 16,
+    marginTop: 18,
+  },
+  ppFeeRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 5,
+  },
+  ppFeeLabel: {
+    color: colors.muted,
+    fontSize: 13,
+  },
+  ppFeeValue: {
+    color: colors.ink,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  ppFeeValueStrong: {
+    color: colors.ink,
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  ppFeeDivider: {
+    height: 1,
+    backgroundColor: colors.creamDeep,
+    marginVertical: 6,
+  },
+  ppFinePrint: {
     color: colors.muted,
     fontSize: 12,
     lineHeight: 18,
-    marginTop: 8,
-  },
-  ppAmountGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
-  ppAmountCell: {
-    width: '47%',
-    backgroundColor: colors.surface,
-    borderRadius: 12,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: colors.inkHairline,
-  },
-  ppAmountLabel: {
-    color: colors.muted,
-    fontSize: 9,
-    fontWeight: '800',
-    letterSpacing: 1.3,
-  },
-  ppAmountValue: {
-    color: colors.ink,
-    fontSize: 18,
-    fontWeight: '800',
-    marginTop: 6,
-  },
-  ppAmountValueAccent: {
-    color: colors.clay,
-  },
-  ppConservation: {
-    color: colors.muted,
-    fontSize: 11,
-    marginTop: 10,
+    marginTop: 14,
   },
   ppAction: {
     borderRadius: 12,
@@ -8657,26 +8338,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     marginTop: 10,
   },
-  ppPolicyBlock: {
-    backgroundColor: colors.surface,
-    borderRadius: 12,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: colors.inkHairline,
-    marginTop: 14,
-  },
-  ppPolicyTitle: {
-    color: colors.clay,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1.6,
-    marginBottom: 10,
-  },
-  ppPolicyLine: {
-    color: colors.navy,
-    fontSize: 13,
-    marginBottom: 6,
-  },
   ppDisputeCard: {
     backgroundColor: colors.claySoft,
     borderRadius: 12,
@@ -8713,65 +8374,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     marginTop: 10,
   },
-  ppPayable: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.surface,
-    borderRadius: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: colors.inkHairline,
-  },
-  ppPayableLabel: {
-    flex: 1,
-    color: colors.navy,
-    fontSize: 13,
-    fontWeight: '600',
-    textTransform: 'capitalize',
-  },
-  ppPayableAmount: {
-    color: colors.ink,
-    fontSize: 13,
-    fontWeight: '700',
-    marginRight: 10,
-  },
-  ppPayableState: {
-    color: colors.muted,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.8,
-  },
-  ppDimGrid: {
-    backgroundColor: colors.ink,
-    borderRadius: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-  },
-  ppDimRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 9,
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.08)',
-  },
-  ppDimLabel: {
-    color: colors.whiteFaint,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1.4,
-  },
-  ppDimValue: {
-    color: colors.gold,
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 0.6,
-  },
-  ppFooterSpacer: {
-    height: 8,
-  },
   ppSegRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -8798,23 +8400,6 @@ const styles = StyleSheet.create({
   },
   ppSegTextActive: {
     color: colors.surface,
-  },
-  ppChip: {
-    borderWidth: 1,
-    borderColor: colors.inkHairline,
-    backgroundColor: colors.surface,
-    borderRadius: 999,
-    paddingVertical: 8,
-    paddingHorizontal: 13,
-  },
-  ppChipActive: {
-    backgroundColor: colors.claySoft,
-    borderColor: colors.clay,
-  },
-  ppChipText: {
-    color: colors.ink,
-    fontSize: 12,
-    fontWeight: '600',
   },
   ppHint: {
     color: colors.muted,
@@ -8860,11 +8445,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     marginTop: 10,
   },
-  ppMetaLine: {
-    color: colors.muted,
-    fontSize: 11,
-    marginTop: 8,
-  },
   ppActionRow: {
     marginTop: 14,
   },
@@ -8892,16 +8472,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     marginTop: 3,
   },
-  ppGrantStatus: {
-    color: colors.muted,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1,
-    marginRight: 10,
-  },
-  ppGrantStatusActive: {
-    color: colors.clay,
-  },
   ppRevoke: {
     borderWidth: 1,
     borderColor: colors.inkHairline,
@@ -8914,50 +8484,6 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '800',
     letterSpacing: 1,
-  },
-  ppVerifyHeader: {
-    backgroundColor: colors.ink,
-    borderRadius: 16,
-    padding: 18,
-    marginTop: 14,
-  },
-  ppVerifyKicker: {
-    color: colors.gold,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1.6,
-  },
-  ppVerifyAmount: {
-    color: colors.surface,
-    fontSize: 27,
-    fontWeight: '800',
-    letterSpacing: -0.6,
-    marginTop: 8,
-  },
-  ppVerifyState: {
-    color: colors.whiteSoft,
-    fontSize: 13,
-    marginTop: 6,
-  },
-  ppWarning: {
-    backgroundColor: colors.claySoft,
-    borderRadius: 12,
-    padding: 14,
-    marginTop: 14,
-    borderWidth: 1,
-    borderColor: colors.clay,
-  },
-  ppWarningText: {
-    color: colors.clay,
-    fontSize: 13,
-    fontWeight: '600',
-    lineHeight: 19,
-  },
-  ppLegalNote: {
-    color: colors.muted,
-    fontSize: 11,
-    lineHeight: 17,
-    marginTop: 14,
   },
 
 });

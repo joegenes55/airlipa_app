@@ -85,11 +85,44 @@ The app includes onboarding and identity review, a wallet dashboard, bank transf
 >   the log and not on a phone. Dispute reasons are chips with customer labels mapped onto the
 >   `reasonCode` values the engine stores, instead of a free-text field that could open a case with
 >   "NOT_AS_DESCRIBED" as its description.
-> - **Kept on purpose:** the "Engine state dimensions", "Payables and legs" and reconciliation blocks
->   on the detail screen, and the versioned fee/dispute policy lines on the terms screen. They are
->   internal-facing, but they are deliberately still visible in this build; deleting the
->   `<SectionHeading title="Engine state dimensions" />` block in `PpDetail` is the one-line change if
->   that call ever flips.
+> - **Kept on purpose at the time:** the "Engine state dimensions", "Payables and legs" and
+>   reconciliation blocks, and the versioned fee/dispute policy lines. That call was reversed the same
+>   day — see the next note.
+
+> **Escrow is six steps and one timeline — changed 2026-12-28 (later the same day).** The previous pass
+> removed the demo controls but left the flow seven screens long and the detail screen still carried
+> engine internals, which read as a confusing product even to the person who asked for it. Both are
+> gone.
+>
+> The buyer's path is now **create → share → pay**, and everything after that is one screen:
+>
+> 1. **Create the contract** — item, seller, amount, release terms. This form is also the buyer's
+>    signature, so there is no separate "accept the terms" screen. **`'escrow-terms'` and
+>    `'escrow-review'` are deleted from the `Screen` union.**
+> 2. **Share the link** — QR, WhatsApp or SMS, one button to create it, one to preview what the seller
+>    sees. No TTL/scope/language chips, no template id, no segment counter, no recipient-number field.
+> 3. **Pay** — one tap on the contract screen runs `markFundingInitiated` + `confirmFunding`. The fee is
+>    shown as three lines (you pay / fee / seller receives) before the button, not on a review screen.
+>
+> The seller accepts, marks dispatch and records delivery from the same link, as before. When the buyer
+> releases, `completePayout()` closes the agreement on its own.
+>
+> - **One timeline is the only progress indicator.** `EscrowTimeline` / `escrowSteps()` derive six plain
+>   steps from the aggregate: *contract created → seller accepted → money in escrow → order on its way →
+>   delivered → money released*. The current step is the only one with a sentence under it, so the
+>   screen answers "where is this?" without a wall of state. `ESCROW_BADGE` maps the engine's states onto
+>   the same plain language (`MONEY IN ESCROW`, `YOUR DECISION`, `COMPLETED`) for the badge and the list
+>   rows, so `OUTCOME_COMMITTED` and `EXECUTION_PENDING` both read as "releasing".
+> - **Removed from `PpDetail`:** the 8-stage `StateRail`, the money-position grid and conservation
+>   footer, `DimensionGrid` ("Engine state dimensions"), payables and legs, the reconciliation case
+>   banner, and the versioned policy block. `PpWaitingNotice` now appears only for the states a timeline
+>   step cannot describe — a frozen case, a payout in flight, a provider result being verified.
+> - **Nothing was simplified behind the screen.** Every engine command, guard, version check and audit
+>   write is untouched: this changed what the customer is shown, not what the engine enforces. The
+>   seller's link still authorises its own commands against the bound party.
+> - **Tests follow the new path.** `openFundedDetail()` in `__tests__/App.test.tsx` drives create → link
+>   → seller accepts from the preview → pay, and the assertions check the timeline and the plain
+>   badges rather than engine state names. 206 tests pass; `tsc` and `eslint` are clean.
 
 ## Install dependencies
 
