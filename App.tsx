@@ -36,6 +36,7 @@ import Wallet from 'lucide-react-native/icons/wallet';
 import Sparkles from 'lucide-react-native/icons/sparkles';
 import CircleQuestionMark from 'lucide-react-native/icons/circle-question-mark';
 import ScrollText from 'lucide-react-native/icons/scroll-text';
+import Share2 from 'lucide-react-native/icons/share-2';
 import {
   SafeAreaProvider,
   useSafeAreaInsets,
@@ -3261,6 +3262,7 @@ export const ICONS: Record<string, typeof House> = {
   sparkle: Sparkles,
   help: CircleQuestionMark,
   terms: ScrollText,
+  share: Share2,
 };
 
 /** Which of the old placeholder characters map onto an icon. Letters stay letters when they are
@@ -5016,13 +5018,109 @@ function EmptyState({ title, message }: { title: string; message: string }) {
 }
 
 function SuccessMark() {
+  // This used to be the literal character "✓" in a green circle, which renders differently on every
+  // device font. The ring is drawn as two stacked circles so the mark reads as a seal rather than a
+  // tick pasted on a chip.
   return (
     <View style={styles.successMark}>
-      <Text style={styles.successGlyph}>✓</Text>
+      <View style={styles.successMarkRing}>
+        <Icon name="check" size={26} tone={colors.surface} />
+      </View>
     </View>
   );
 }
 
+/**
+ * When the entry actually happened. `transaction.date` is what the activity list shows ("Just now"),
+ * which is useless on a receipt; `at` is the recorded instant. Formatted by hand rather than through
+ * Intl, because Hermes' Intl support varies by build.
+ */
+function receiptWhen(transaction: Transaction): string {
+  const at = transaction.at ? new Date(transaction.at) : null;
+  if (!at || Number.isNaN(at.getTime())) {
+    return transaction.date;
+  }
+  const months = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+  const clock = `${String(at.getHours()).padStart(2, '0')}:${String(
+    at.getMinutes(),
+  ).padStart(2, '0')}`;
+  return `${at.getDate()} ${months[at.getMonth()]} ${at.getFullYear()} at ${clock}`;
+}
+
+/**
+ * The parties are labelled per kind, because one table cannot describe all of them: a top-up has a
+ * source, a transfer has a destination, a bill has an account reference. Only what the ledger record
+ * actually holds is shown - no fee line, because Transaction does not carry one, and inventing
+ * "TZS 0" here would be a number on a receipt that nothing produced.
+ */
+function receiptRows(transaction: Transaction): Array<[string, string]> {
+  if (transaction.kind === 'deposit') {
+    return [
+      ['Added to', 'AirLipa wallet'],
+      ['Top-up from', transaction.detail],
+    ];
+  }
+  if (transaction.kind === 'bill') {
+    return [
+      ['Biller', transaction.title],
+      ['Account reference', transaction.detail],
+    ];
+  }
+  if (transaction.kind === 'withdrawal') {
+    return [
+      ['Withdrawal to', transaction.detail],
+      ['From', 'AirLipa wallet'],
+    ];
+  }
+  if (transaction.kind === 'received') {
+    return [['Received from', transaction.detail]];
+  }
+  return [
+    ['Sent to', transaction.title],
+    ['Destination', transaction.detail],
+  ];
+}
+
+/** Plain text for the share sheet. No markup: it lands in WhatsApp, SMS and email unchanged. */
+function receiptShareText(transaction: Transaction, title: string): string {
+  return [
+    `AirLipa - ${title}`,
+    `TZS ${transaction.amount.toLocaleString('en-US')}`,
+    `Status: ${transaction.status}`,
+    ...receiptRows(transaction).map(([label, value]) => `${label}: ${value}`),
+    `Reference: ${transaction.id}`,
+    `When: ${receiptWhen(transaction)}`,
+  ].join('\n');
+}
+
+function ReceiptRow({
+  label,
+  value,
+  strong,
+  testID,
+}: {
+  label: string;
+  value: string;
+  strong?: boolean;
+  testID?: string;
+}) {
+  return (
+    <View style={styles.receiptRow} testID={testID}>
+      <Text style={styles.receiptRowLabel}>{label}</Text>
+      <Text style={[styles.receiptRowValue, strong && styles.receiptRowValueStrong]}>{value}</Text>
+    </View>
+  );
+}
+
+/**
+ * A payment receipt, drawn as a slip: the seal and the amount up top, the itemised record in a
+ * card, then a perforated tear before the reference block - the part you keep. The tear is three
+ * views (notch, dashed rule, notch) rather than a border, because RN clips a child that overhangs a
+ * card with rounded corners.
+ */
 function transactionReceiptPage(
   page: (
     title: string,
@@ -5034,25 +5132,70 @@ function transactionReceiptPage(
   onHome: () => void,
   onActivity: () => void,
 ) {
+  const share = () => {
+    Share.share({
+      title: 'AirLipa payment receipt',
+      message: receiptShareText(transaction, title),
+    }).catch(() => {
+      // Rejected when the platform has nothing that can take the sheet. The absence of a sheet is
+      // already the message; a crash dialog over it would be worse.
+    });
+  };
+  const statusTone =
+    transaction.status === 'Completed'
+      ? styles.receiptStatusDone
+      : transaction.status === 'Pending'
+        ? styles.receiptStatusPending
+        : styles.receiptStatusFailed;
+
   return page(
     'PAYMENT RECEIPT',
     <>
       <View style={styles.receiptHero}>
         <SuccessMark />
         <Text style={styles.receiptTitle}>{title}</Text>
-        <Text style={styles.amountLarge}>
-          TZS {transaction.amount.toLocaleString('en-US')}
-        </Text>
-        <Text style={styles.mutedText}>{transaction.title}</Text>
+        <Text style={styles.receiptHeroAmount}>TZS {transaction.amount.toLocaleString('en-US')}</Text>
+        <Text style={styles.receiptCaption}>{transaction.title}</Text>
       </View>
-      <SummaryCard
-        rows={[
-          ['Status', transaction.status],
-          ['Description', transaction.detail],
-          ['Reference', transaction.id],
-          ['Date', transaction.date],
-        ]}
-      />
+
+      <View style={styles.receiptCard} testID="receipt-card">
+        <View style={styles.receiptCardTop}>
+          <View style={styles.receiptStatusRow}>
+            <Text style={styles.receiptRowLabel}>Status</Text>
+            <View style={[styles.receiptStatusPill, statusTone]}>
+              <Text style={styles.receiptStatusText}>{transaction.status}</Text>
+            </View>
+          </View>
+          {receiptRows(transaction).map(([label, value]) => (
+            <ReceiptRow key={label} label={label} value={value} />
+          ))}
+          <ReceiptRow label="Amount" value={`TZS ${transaction.amount.toLocaleString('en-US')}`} strong />
+        </View>
+
+        <View style={styles.receiptTear} testID="receipt-tear">
+          <View style={styles.receiptNotch} />
+          <View style={styles.receiptTearLine} />
+          <View style={styles.receiptNotch} />
+        </View>
+
+        <View style={styles.receiptCardBottom}>
+          <ReceiptRow label="Reference" value={transaction.id} testID="receipt-reference" />
+          <ReceiptRow label="When" value={receiptWhen(transaction)} testID="receipt-when" />
+        </View>
+      </View>
+
+      <View style={styles.receiptActions}>
+        <Pressable
+          accessibilityLabel="Share receipt"
+          accessibilityRole="button"
+          onPress={share}
+          style={({ pressed }) => [styles.receiptAction, pressed && styles.pressed]}
+          testID="receipt-share">
+          <Icon name="share" size={17} tone={colors.navy} />
+          <Text style={styles.receiptActionText}>Share</Text>
+        </Pressable>
+      </View>
+
       <PrimaryButton title="Back to home" onPress={onHome} />
       <LinkButton title="View transactions" onPress={onActivity} />
     </>,
@@ -5863,7 +6006,143 @@ const styles = StyleSheet.create({
   },
   receiptHero: {
     alignItems: 'center',
-    paddingVertical: 18,
+    paddingBottom: 6,
+    paddingTop: 18,
+  },
+  // Named apart from the older receiptAmount container style, which wraps an amount in a card.
+  receiptHeroAmount: {
+    color: colors.ink,
+    fontVariant: ['tabular-nums'],
+    fontSize: 34,
+    fontWeight: '800',
+    letterSpacing: -1,
+    marginTop: 2,
+  },
+  receiptCaption: {
+    color: colors.muted,
+    fontSize: 12,
+    marginTop: 6,
+    textAlign: 'center',
+  },
+  receiptCard: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: 18,
+    borderWidth: 1,
+    marginBottom: 4,
+    marginTop: 6,
+  },
+  receiptCardTop: {
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    paddingHorizontal: 16,
+    paddingTop: 4,
+  },
+  receiptCardBottom: {
+    borderBottomLeftRadius: 18,
+    borderBottomRightRadius: 18,
+    paddingHorizontal: 16,
+  },
+  receiptRow: {
+    alignItems: 'flex-start',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    flexDirection: 'row',
+    gap: 14,
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+  },
+  receiptRowLabel: {
+    color: colors.muted,
+    fontSize: 12,
+  },
+  receiptRowValue: {
+    color: colors.navy,
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    textAlign: 'right',
+  },
+  receiptRowValueStrong: {
+    color: colors.ink,
+    fontSize: 14,
+    fontVariant: ['tabular-nums'],
+    fontWeight: '800',
+  },
+  receiptStatusRow: {
+    alignItems: 'center',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+  },
+  receiptStatusPill: {
+    borderRadius: 11,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  receiptStatusDone: {
+    backgroundColor: colors.greenSoft,
+  },
+  receiptStatusPending: {
+    backgroundColor: colors.amberSoft,
+  },
+  receiptStatusFailed: {
+    backgroundColor: colors.redSoft,
+  },
+  receiptStatusText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  // The tear: two notches punched in the page colour over the card edge, joined by a dashed rule.
+  // Three sibling views, because RN clips a child that overhangs a card with rounded corners.
+  receiptTear: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    marginTop: -1,
+  },
+  receiptTearLine: {
+    borderStyle: 'dashed',
+    borderTopColor: colors.border,
+    borderTopWidth: 1,
+    flex: 1,
+    // Inset so the dashes stop at the notches instead of running underneath them.
+    marginHorizontal: 7,
+  },
+  receiptNotch: {
+    backgroundColor: colors.background,
+    borderColor: colors.border,
+    borderRadius: 9,
+    borderWidth: 1,
+    height: 18,
+    marginLeft: -10,
+    marginRight: -10,
+    width: 18,
+    // Without this the dashed rule paints over the left notch, which is drawn before it.
+    zIndex: 2,
+  },
+  receiptActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 16,
+  },
+  receiptAction: {
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: 12,
+    borderWidth: 1,
+    flex: 1,
+    flexDirection: 'row',
+    gap: 8,
+    justifyContent: 'center',
+    minHeight: 48,
+  },
+  receiptActionText: {
+    color: colors.navy,
+    fontSize: 13,
+    fontWeight: '700',
   },
   successMark: {
     width: 52,
@@ -5873,6 +6152,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 13,
+  },
+  successMarkRing: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.green,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   successGlyph: {
     color: colors.green,

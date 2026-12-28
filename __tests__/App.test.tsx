@@ -6,7 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { Image, Linking, ScrollView, Text } from 'react-native';
+import { Image, Linking, ScrollView, Share, Text } from 'react-native';
 import { DISCLAIMERS, assertSharePayloadSafe } from '../src/protectedPayment/share';
 import App, { ICONS } from '../App';
 
@@ -299,6 +299,66 @@ test('the review step is a summary and a button, with nothing between them', asy
   await pressButton(renderer, 'Continue');
   expect(showsText(renderer, 'Code Verification')).toBe(true);
   expect(containsText(renderer, '3 / 3 · CODE VERIFICATION')).toBe(true);
+});
+
+test('the payment receipt reads as a slip and can be shared', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Send');
+  await pressButton(renderer, 'Continue');
+  await pressButton(renderer, 'Review transfer');
+  await pressButton(renderer, 'Continue to confirmation');
+  await pressButton(renderer, 'Send TZS 75,000');
+  expect(showsText(renderer, 'Transfer successful')).toBe(true);
+
+  expect(hostNodes(renderer, 'receipt-card').length).toBe(1);
+  expect(hostNodes(renderer, 'receipt-tear').length).toBe(1);
+  // Rows are labelled by what actually happened, instead of one generic "Description".
+  expect(containsText(renderer, 'Sent to')).toBe(true);
+  expect(containsText(renderer, 'Destination')).toBe(true);
+  expect(containsText(renderer, 'Asha Mushi')).toBe(true);
+  expect(containsText(renderer, 'Description')).toBe(false);
+  // A receipt records a reference and a real instant, not the activity list's "Just now".
+  expect(hostNodes(renderer, 'receipt-reference').length).toBe(1);
+  expect(containsText(renderer, ' at ')).toBe(true);
+  expect(containsText(renderer, 'Just now')).toBe(false);
+  // The seal is an icon now, not a raw tick character rendered in whatever the device font is.
+  expect(showsText(renderer, '\u2713')).toBe(false);
+
+  const shareSpy = jest
+    .spyOn(Share, 'share')
+    .mockImplementation(
+      (() => Promise.resolve({ action: 'sharedAction' })) as unknown as typeof Share.share,
+    );
+  await pressButton(renderer, 'Share receipt');
+  expect(shareSpy).toHaveBeenCalledTimes(1);
+  const payload = shareSpy.mock.calls[0][0] as unknown as { title: string; message: string };
+  expect(payload.title).toBe('AirLipa payment receipt');
+  expect(payload.message).toContain('TZS 75,000');
+  expect(payload.message).toContain('Sent to: Asha Mushi');
+  expect(payload.message).toContain('Status: Completed');
+  expect(payload.message).toContain('Reference: TX-');
+  shareSpy.mockRestore();
+});
+
+test('a top-up receipt names the wallet the money came from', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Add money');
+  await pressButton(renderer, 'M-PESA');
+  await setField(renderer, 'M-PESA number', '0754 000 111');
+  await pressButton(renderer, 'Continue');
+  await pressButton(renderer, 'Continue');
+  for (let index = 1; index <= 6; index += 1) {
+    await setField(renderer, `Top-up code digit ${index}`, '4');
+  }
+  await pressButton(renderer, 'Add TZS 50,000');
+  expect(showsText(renderer, 'Money added')).toBe(true);
+  expect(containsText(renderer, 'Top-up from')).toBe(true);
+  expect(containsText(renderer, 'Added to')).toBe(true);
+  expect(containsText(renderer, 'M-PESA')).toBe(true);
+  // Nothing the ledger does not carry: Transaction has no fee field, so no fee line is invented.
+  expect(containsText(renderer, 'Fee')).toBe(false);
 });
 
 test('the last top-up step verifies an OTP instead of asking for the app PIN', async () => {
