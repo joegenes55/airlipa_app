@@ -1355,7 +1355,7 @@ function AppContent() {
               left in the deposit flow. The step is a code arriving on a phone, so the shield fits. */}
           <Icon name="shield" size={21} tone={colors.blue} />
         </View>
-        <Text style={styles.pageTitle}>Verify OTP</Text>
+        <Text style={styles.pageTitle}>Code Verification</Text>
         {/* Names where the code is going, so the user knows which phone to look at. */}
         <Text style={styles.mutedText}>
           Enter the 6-digit code {depositProvider?.name ?? 'it'} sent to{' '}
@@ -1364,7 +1364,7 @@ function AppContent() {
         <View style={styles.codeRow}>
           {depositOtp.map((digit, index) => (
             <TextInput
-              accessibilityLabel={`Top-up OTP digit ${index + 1}`}
+              accessibilityLabel={`Top-up code digit ${index + 1}`}
               key={index}
               keyboardType="number-pad"
               maxLength={1}
@@ -1409,7 +1409,7 @@ function AppContent() {
           }}
         />
         <Pressable
-          accessibilityLabel="Resend OTP"
+          accessibilityLabel="Resend code"
           onPress={() => {
             setDepositOtp(['', '', '', '', '', '']);
             setDepositOtpMessage(
@@ -1426,7 +1426,7 @@ function AppContent() {
           demo state.
         </Text>
       </>,
-      { subtitle: '3 / 3 · VERIFY OTP', onBack: goBack },
+      { subtitle: '3 / 3 · CODE VERIFICATION', onBack: goBack },
     );
   } else if (screen === 'deposit-receipt') {
     content = transactionReceiptPage(

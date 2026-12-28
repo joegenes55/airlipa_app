@@ -199,7 +199,7 @@ test('adds money from a tapped provider and shows a top-up receipt', async () =>
   expect(containsText(renderer, 'Enter the 6-digit code to continue')).toBe(true);
   expect(containsText(renderer, 'Money added')).toBe(false);
   for (let index = 1; index <= 6; index += 1) {
-    await setField(renderer, `Top-up OTP digit ${index}`, '1');
+    await setField(renderer, `Top-up code digit ${index}`, '1');
   }
   await pressButton(renderer, 'Add TZS 50,000');
   expect(showsText(renderer, 'Money added')).toBe(true);
@@ -297,8 +297,8 @@ test('the review step is a summary and a button, with nothing between them', asy
   expect(containsText(renderer, 'Coming from')).toBe(true);
   expect(containsText(renderer, 'Wallet after this')).toBe(true);
   await pressButton(renderer, 'Continue');
-  expect(showsText(renderer, 'Verify OTP')).toBe(true);
-  expect(containsText(renderer, '3 / 3 · VERIFY OTP')).toBe(true);
+  expect(showsText(renderer, 'Code Verification')).toBe(true);
+  expect(containsText(renderer, '3 / 3 · CODE VERIFICATION')).toBe(true);
 });
 
 test('the last top-up step verifies an OTP instead of asking for the app PIN', async () => {
@@ -311,22 +311,25 @@ test('the last top-up step verifies an OTP instead of asking for the app PIN', a
   await pressButton(renderer, 'Continue');
   // Six single-character boxes, the same shape account verification uses.
   for (let index = 1; index <= 6; index += 1) {
-    expect(hasInput(renderer, `Top-up OTP digit ${index}`)).toBe(true);
+    expect(hasInput(renderer, `Top-up code digit ${index}`)).toBe(true);
   }
   // The app PIN is not what authorises a top-up, and the "nothing is added until..." line is gone.
   expect(hasInput(renderer, 'AirLipa PIN')).toBe(false);
   expect(containsText(renderer, 'Nothing is added until')).toBe(false);
   expect(containsText(renderer, 'Enter your PIN')).toBe(false);
   expect(hasButton(renderer, 'Authorize top-up')).toBe(false);
+  // Nothing on this screen claims to be an authorisation any more - not the title, not the copy.
+  expect(containsText(renderer, 'Authorize')).toBe(false);
+  expect(containsText(renderer, 'verify the code') || containsText(renderer, 'Enter the 6-digit code')).toBe(true);
   // The code is addressed to the wallet number that was entered, formatted.
   expect(containsText(renderer, 'M-PESA sent to +255 754 000 111')).toBe(true);
   // Non-digits and over-long input are refused per box.
-  await setField(renderer, 'Top-up OTP digit 1', '12a3');
-  expect(inputValue(renderer, 'Top-up OTP digit 1')).toBe('3');
+  await setField(renderer, 'Top-up code digit 1', '12a3');
+  expect(inputValue(renderer, 'Top-up code digit 1')).toBe('3');
   // Resend clears the boxes and says where the new code went.
-  await pressButton(renderer, 'Resend OTP');
+  await pressButton(renderer, 'Resend code');
   expect(containsText(renderer, 'New code sent to +255 754 000 111')).toBe(true);
-  expect(inputValue(renderer, 'Top-up OTP digit 1')).toBe('');
+  expect(inputValue(renderer, 'Top-up code digit 1')).toBe('');
 });
 
 test('the provider tiles carry the operator marks, one distinct asset each', async () => {
