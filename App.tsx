@@ -1423,10 +1423,6 @@ function AppContent() {
           style={({ pressed }) => [styles.linkButton, pressed && styles.pressed]}>
           <Text style={styles.linkText}>Resend code</Text>
         </Pressable>
-        <Text style={styles.depositFootnote}>
-          In this prototype no provider is charged and no money moves — the balance change is local
-          demo state.
-        </Text>
       </>,
       { subtitle: '3 / 3 · CODE VERIFICATION', onBack: goBack },
     );
@@ -6529,13 +6525,6 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 1.3,
     marginTop: 10,
-  },
-  depositFootnote: {
-    color: colors.muted,
-    fontSize: 11,
-    lineHeight: 16,
-    marginTop: 12,
-    textAlign: 'center',
   },
   // --- Icons ---
 

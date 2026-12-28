@@ -320,6 +320,9 @@ test('the last top-up step verifies an OTP instead of asking for the app PIN', a
   expect(hasButton(renderer, 'Authorize top-up')).toBe(false);
   // Nothing on this screen claims to be an authorisation any more - not the title, not the copy.
   expect(containsText(renderer, 'Authorize')).toBe(false);
+  // The "in this prototype no provider is charged" footnote is off the screen too.
+  expect(containsText(renderer, 'In this prototype')).toBe(false);
+  expect(containsText(renderer, 'demo state')).toBe(false);
   expect(containsText(renderer, 'verify the code') || containsText(renderer, 'Enter the 6-digit code')).toBe(true);
   // The code is addressed to the number that was entered, formatted - and to nothing else: the
   // operator is not named on this step, because the SMS is the only thing the user must act on.
