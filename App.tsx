@@ -3043,13 +3043,28 @@ function AppContent() {
   }
 
   const photoScreen = screen === 'splash' || screen === 'welcome';
+  const docked = !DOCKLESS_SCREENS.includes(screen);
 
   return (
     <View style={[styles.app, { paddingTop: photoScreen ? 0 : insets.top }]}>
       <StatusBar barStyle={photoScreen ? 'light-content' : 'dark-content'} />
       {content}
-      {screen === 'home' && (
-        <QuickDock onNavigate={target => setScreen(target)} bottomInset={insets.bottom} />
+      {docked && (
+        <QuickDock
+          current={screen}
+          onNavigate={target => {
+            // A re-tap on the screen the dock is already showing is a no-op; pressing the chip
+            // under your own feet should not remount the screen. Every other press navigates, and
+            // because a flow's state lives in AppContent rather than inside the screen, walking
+            // out of a half-filled form and back through the dock returns the typed values instead
+            // of an empty form.
+            if (target === screen) {
+              return;
+            }
+            setScreen(target);
+          }}
+          bottomInset={insets.bottom}
+        />
       )}
     </View>
   );
@@ -6033,11 +6048,68 @@ function transactionReceiptPage(
 }
 
 /**
- * The four money actions, pinned to the bottom of Home instead of floating in the scroll content.
+ * The screens that do not carry the dock.
+ *
+ * The dock is the app's spine as of 2026-12-28, so it is drawn on every screen the user has signed
+ * in to. The eight screens below are the onboarding run before that: there is no wallet yet, no
+ * beneficiary to send to, and each one already ends in its own single primary action. A "Add money"
+ * chip under a "Create account" form is a navigation bar with nothing behind it.
+ *
+ * Keep this list exhaustive rather than deriving it: a new screen is docked by default, and the
+ * test suite walks the Screen union to prove the only exceptions are the pre-auth ones.
+ */
+export const DOCKLESS_SCREENS: readonly Screen[] = [
+  'splash',
+  'welcome',
+  'register',
+  'verify',
+  'identity',
+  'identity-review',
+  'login',
+  'recover',
+  'code-sent',
+];
+
+/**
+ * Which dock action owns a screen, so the bar can mark where the user is standing.
+ *
+ * Every step of a flow maps to the action that started it: the four deposit screens are "Add money",
+ * the five transfer screens are "Send", and the whole protected-payment run is "Escrow". Screens
+ * reached from somewhere else - history, profile, bill payments - own no action and light nothing
+ * up, because a bar that highlights the wrong chip is worse than a bar that highlights none.
+ */
+const DOCK_SECTION: Partial<Record<Screen, Screen>> = {
+  'deposit-amount': 'deposit-amount',
+  'deposit-review': 'deposit-amount',
+  'deposit-confirm': 'deposit-amount',
+  'deposit-receipt': 'deposit-amount',
+  'send-recipient': 'send-recipient',
+  'send-amount': 'send-recipient',
+  'send-review': 'send-recipient',
+  'send-confirm': 'send-recipient',
+  'send-receipt': 'send-recipient',
+  escrow: 'escrow',
+  'escrow-create': 'escrow',
+  'escrow-terms': 'escrow',
+  'escrow-review': 'escrow',
+  'escrow-active': 'escrow',
+  'escrow-dispute': 'escrow',
+  'escrow-ledger': 'escrow',
+  'escrow-share': 'escrow',
+  'escrow-verify': 'escrow',
+  more: 'more',
+};
+
+/**
+ * The four money actions, pinned to the bottom of every signed-in screen.
  *
  * They used to be a row of tiles under the spending chart, which meant the most common things a
- * user does were positioned by where the chart happened to end. Here they are reachable without
- * scrolling and stay put while the list moves.
+ * user does were positioned by where the chart happened to end. They then became a dock that only
+ * Home had, which made the one permanent piece of navigation disappear exactly when the user had
+ * gone somewhere and needed it - so a mid-flow screen left "Go back" as the only way out. As of
+ * 2026-12-28 the dock is drawn on all of them, and crossing to it in the middle of a form costs
+ * nothing: every flow keeps its state in AppContent, so the typed recipient, amount and provider are
+ * still there when the user comes back through the bar.
  *
  * Order is the order of use. The money-holding action reads "Escrow" here: the product decision of
  * 2026-12-25 lifted FR-M06-09's ban on that word for IN-APP navigation only. The ban still governs
@@ -6047,9 +6119,11 @@ function transactionReceiptPage(
  * the validator deliberately.
  */
 function QuickDock({
+  current,
   onNavigate,
   bottomInset,
 }: {
+  current: Screen;
   onNavigate: (target: Screen) => void;
   bottomInset: number;
 }) {
@@ -6059,25 +6133,38 @@ function QuickDock({
     ['send', 'Send', 'send-recipient', colors.blue, colors.blueSoft],
     ['grid', 'All services', 'more', colors.navy, colors.inkHairline],
   ];
+  // The flow the current screen belongs to, or null on a screen no action owns.
+  const active = DOCK_SECTION[current] ?? null;
   return (
     <View
       testID="quick-dock"
       style={[styles.dock, { paddingBottom: Math.max(bottomInset, 10) }]}>
-      {actions.map(([icon, label, target, tint, soft]) => (
-        <Pressable
-          key={label}
-          accessibilityRole="button"
-          accessibilityLabel={label}
-          onPress={() => onNavigate(target)}
-          style={({ pressed }) => [styles.dockAction, pressed && styles.pressed]}>
-          <View style={[styles.dockChip, { backgroundColor: soft }]}>
-            <Icon name={icon} size={19} tone={tint} />
-          </View>
-          <Text style={styles.dockLabel} numberOfLines={2}>
-            {label}
-          </Text>
-        </Pressable>
-      ))}
+      {actions.map(([icon, label, target, tint, soft]) => {
+        const isActive = active === target;
+        return (
+          <Pressable
+            key={label}
+            testID={`dock-action-${target}`}
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            // Screen readers announce "selected" on the step of the flow the user is already in, so
+            // the highlight is not a colour-only cue.
+            accessibilityState={{ selected: isActive }}
+            onPress={() => onNavigate(target)}
+            style={({ pressed }) => [styles.dockAction, pressed && styles.pressed]}>
+            {/* Selected is the solid operator tint with a surface-coloured glyph; unselected is the
+                same tint at 10%. The chip keeps its 34dp box either way - a border or a scale would
+                make the current chip a different size from its neighbours - so the fill is the whole
+                of the state, and the four actions still keep their own colours. */}
+            <View style={[styles.dockChip, { backgroundColor: isActive ? tint : soft }]}>
+              <Icon name={icon} size={19} tone={isActive ? colors.surface : tint} />
+            </View>
+            <Text style={styles.dockLabel} numberOfLines={2}>
+              {label}
+            </Text>
+          </Pressable>
+        );
+      })}
     </View>
   );
 }
