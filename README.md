@@ -55,6 +55,26 @@ logging in again.
 > provider on screen and in the local ledger row; a top-up *notification template* must not. Showing
 > operator logos in the app is itself a brand use that partner agreements have to cover.
 
+> **The API client is one module per resource — 2026-12-30.** `src/api.ts` was a single file with
+> six functions and no error type; it is now `src/api/`, mirroring `API.md` (account, identity,
+> notifications, preferences, security, beneficiaries, catalog, wallet, protected payments, support)
+> with `client.ts` holding the only copy of the envelope. Nothing outside `src/api/` builds a URL or
+> parses a rejection.
+>
+> Two rules came out of writing it. **A rejection keeps its code**: `ApiError` carries
+> `status`, `code`, `errors` and a message, so a screen can branch on `STALE_VERSION` without
+> unwrapping anything, and `email_not_verified` stops looking like a wrong password. **A coded
+> rejection and a bare 422 say different things**: the first has a sentence written for the moment
+> ("This agreement changed since you loaded it"), the second only has field errors, so the message
+> resolution picks the field error there and the server's sentence here. That choice lives in
+> `client.ts` with the reasoning next to it, because it is the sort of thing that gets "simplified"
+> back into "The given data was invalid."
+>
+> Wired so far: register (no token, then sign in after the emailed code), login with `device_name`
+> and `platform`, dashboard, logout, profile, email verification, the identity submission, and the
+> whole notification bell. `docs/API-INTEGRATION.md` lists every remaining route, the screen it
+> belongs to, and the order to take them in.
+
 > **The dock is on every signed-in screen — changed 2026-12-28.** `QuickDock` (Add money · Escrow ·
 > Send · All services) used to be drawn on Home only, which meant the app's one permanent piece of
 > navigation vanished the moment a user opened anything — a bill screen, step 2 of a transfer, their own

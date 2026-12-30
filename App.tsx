@@ -5,6 +5,7 @@ import {
   Dimensions as WindowDimensions,
   Image,
   Linking,
+  Platform,
   Pressable,
   Share,
   ScrollView,
@@ -47,15 +48,25 @@ import {
 } from 'react-native-safe-area-context';
 import BlobUtil from 'react-native-blob-util';
 import {
+  apiMessage,
   createSandboxBillPayment,
   createSandboxDeposit,
   createSandboxTransfer,
+  getNotifications,
+  isApiCode,
   loginAccount,
   logoutAccount,
+  markAllNotificationsRead,
+  markNotificationRead,
   registerAccount,
+  sessionFromRegister,
+  submitIdentity,
   updateProfile,
+  verifyEmail,
   type ApiDashboard,
+  type ApiNotification,
   type ApiTransaction,
+  type IdentityStatus,
 } from './src/api';
 import { DISCLAIMERS, assertSharePayloadSafe, redactForOutbound } from './src/protectedPayment/share';
 import {
@@ -86,6 +97,42 @@ import type {
   ShareGrant,
   ShareScope,
 } from './src/protectedPayment/types';
+
+/**
+ * Who is holding this token, for `GET /security/devices`.
+ *
+ * The API records the name and platform with the token so a stolen phone can be identified and cut
+ * off by name. Naming it after the platform is crude but true — the device's own model string is not
+ * available without another native dependency.
+ */
+function loginDevice() {
+  return {
+    name: Platform.OS === 'ios' ? 'AirLipa on iPhone' : 'AirLipa on Android',
+    platform: Platform.OS,
+  };
+}
+
+/**
+ * `DD / MM / YYYY` (what the identity form collects) to the `YYYY-MM-DD` the API stores.
+ *
+ * Anything that does not parse is returned untouched rather than guessed: a 422 naming the field is
+ * a better outcome than a birth date invented by a `||` fallback.
+ */
+function toIsoDate(value: string): string {
+  const parts = value
+    .replace(/\s/g, '')
+    .split(/[/.-]/)
+    .filter(part => part !== '');
+  if (parts.length !== 3) {
+    return value.trim();
+  }
+  const [day, month, year] = parts;
+  const padded = (part: string) => part.padStart(2, '0');
+  if (day === undefined || month === undefined || year === undefined || year.length !== 4) {
+    return value.trim();
+  }
+  return `${year}-${padded(month)}-${padded(day)}`;
+}
 
 type Screen =
   | 'splash'
@@ -264,6 +311,7 @@ function AppContent() {
   const [identityEntryScreen, setIdentityEntryScreen] = useState<Screen>('verify');
   const [code, setCode] = useState(['', '', '', '', '', '']);
   const [codeMessage, setCodeMessage] = useState('');
+  const [codeTone, setCodeTone] = useState<'success' | 'error'>('error');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [registerPassword, setRegisterPassword] = useState('');
@@ -278,6 +326,19 @@ function AppContent() {
   const [nationalId, setNationalId] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [identityDocumentUploaded, setIdentityDocumentUploaded] = useState(false);
+  const [identityError, setIdentityError] = useState('');
+  /** What the API said about the submission: `PENDING`, or `VERIFIED` when auto-verification is on. */
+  const [identityStatus, setIdentityStatus] = useState<IdentityStatus>('UNSUBMITTED');
+  const [identityRejection, setIdentityRejection] = useState('');
+  /**
+   * The password just chosen at registration, held only long enough to sign in after the email code
+   * is confirmed.
+   *
+   * `POST /register` returns no token — the account is not usable until the address is verified — so
+   * the identity submission that follows needs a session from somewhere. Asking for the password a
+   * second time on the same screen run would be the alternative, and that is worse.
+   */
+  const [pendingPassword, setPendingPassword] = useState('');
   const [showBalance, setShowBalance] = useState(true);
   const [balance, setBalance] = useState(0);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -336,7 +397,17 @@ function AppContent() {
   const [controlNumber, setControlNumber] = useState('');
   const [billOrigin, setBillOrigin] = useState<'bills' | 'government'>('bills');
   const [transactionFilter, setTransactionFilter] = useState('All');
-  const [notificationRead, setNotificationRead] = useState(false);
+  /**
+   * The bell's contents, as the server holds them.
+   *
+   * The screen used to carry three invented rows and clear them locally on "Mark all read". A read
+   * flag the server does not know about is a badge that comes back the next time the API answers,
+   * so the count is only ever what `/notifications` returned.
+   */
+  const [notifications, setNotifications] = useState<ApiNotification[]>([]);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [notificationsBusy, setNotificationsBusy] = useState(false);
+  const [notificationsError, setNotificationsError] = useState('');
   const [biometricsEnabled, setBiometricsEnabled] = useState(true);
   const [newPin, setNewPin] = useState('');
   const [selectedLanguage, setSelectedLanguage] = useState('English');
@@ -515,8 +586,19 @@ function AppContent() {
         password: registerPassword,
         password_confirmation: registerConfirm,
       });
-      setApiToken(result.token);
-      applyDashboard(result);
+      /*
+       * The documented answer is a single message: the API will not say whether the address was
+       * already taken, and it hands back no token. A deployment that also returns a session is
+       * still honoured, because the alternative — throwing the token away — would sign the person
+       * out of the account they just created.
+       */
+      const session = sessionFromRegister(result);
+      if (session !== null) {
+        setApiToken(session.token);
+        applyDashboard(session);
+      } else {
+        setPendingPassword(registerPassword);
+      }
       setPassword('');
       setRegisterPassword('');
       setRegisterConfirm('');
@@ -556,15 +638,212 @@ function AppContent() {
         loginMethod === 'MOBILE'
           ? formatMsisdn(phoneNumber).replace(/\s/g, '')
           : email.trim();
-      const result = await loginAccount(identifier, password);
+      const result = await loginAccount(identifier, password, loginDevice());
       setApiToken(result.token);
       applyDashboard(result);
       setPassword('');
       setScreen('home');
     } catch (error) {
-      setLoginError(error instanceof Error ? error.message : 'Login failed. Try again.');
+      /*
+       * An unverified account is not a wrong password, and saying so is the difference between a
+       * person resetting the password they still remember and one confirming their email. The API
+       * marks it with its own code; everything else stays on the login screen.
+       */
+      if (isApiCode(error, 'email_not_verified')) {
+        setLoginError(apiMessage(error, 'Verify your email address before logging in.'));
+        setCodeTone('error');
+        setCodeMessage('');
+        setScreen('verify');
+        return;
+      }
+      setLoginError(apiMessage(error, 'Login failed. Try again.'));
     } finally {
       setApiBusy(false);
+    }
+  };
+
+  /**
+   * Confirm the emailed code, then sign in.
+   *
+   * The code is checked by the API — the screen used to accept any six digits and believe itself.
+   * Because registration leaves no session behind, a successful check signs in with the password
+   * just chosen: without that the next screen (identity) has no token to submit with.
+   */
+  const handleVerifyAccount = async () => {
+    if (apiBusy) {
+      return;
+    }
+    if (!code.every(Boolean)) {
+      setCodeTone('error');
+      setCodeMessage('Enter the 6-digit code to continue.');
+      return;
+    }
+    if (!email.includes('@')) {
+      setCodeTone('error');
+      setCodeMessage('Go back and enter the email address on the account.');
+      return;
+    }
+
+    setApiBusy(true);
+    try {
+      await verifyEmail(email.trim(), code.join(''));
+      if (pendingPassword !== '') {
+        const session = await loginAccount(email.trim(), pendingPassword, loginDevice());
+        setApiToken(session.token);
+        applyDashboard(session);
+        setPendingPassword('');
+      }
+      setCodeTone('success');
+      setCodeMessage('Email verified.');
+      setIdentityEntryScreen('verify');
+      setScreen('identity');
+    } catch (error) {
+      setCodeTone('error');
+      setCodeMessage(apiMessage(error, 'That code could not be verified. Try again.'));
+    } finally {
+      setApiBusy(false);
+    }
+  };
+
+  /**
+   * Send the identity document for review.
+   *
+   * This is the gate in front of protected payments, so a rejection has to be actionable: the API
+   * answers `422 IDENTITY_REQUIRED` or a plain 422 with field errors, and both are shown where the
+   * form is rather than on a screen the person has already navigated away from.
+   */
+  const handleSubmitIdentity = async () => {
+    if (apiBusy) {
+      return;
+    }
+    if (apiToken === null) {
+      setIdentityError('Your session has ended. Verify your email again, then log in.');
+      return;
+    }
+    if (fullName.trim() === '' || nationalId.trim() === '' || dateOfBirth.trim() === '') {
+      setIdentityError('Enter your full name, date of birth and ID number.');
+      return;
+    }
+
+    setIdentityError('');
+    setApiBusy(true);
+    try {
+      const { identity } = await submitIdentity(apiToken, {
+        full_name: fullName.trim(),
+        national_id: nationalId.replace(/\s/g, ''),
+        date_of_birth: toIsoDate(dateOfBirth),
+        document_type: 'NATIONAL_ID',
+        document_reference: identityDocumentUploaded ? 'UPLOADED-DOCUMENT' : undefined,
+      });
+      setIdentityStatus(identity.status);
+      setIdentityRejection(identity.rejection_reason ?? '');
+      setScreen('identity-review');
+    } catch (error) {
+      if (isApiCode(error, 'IDENTITY_ALREADY_VERIFIED')) {
+        setIdentityStatus('VERIFIED');
+        setIdentityRejection('');
+        setScreen('identity-review');
+        return;
+      }
+      setIdentityError(apiMessage(error, 'Your details could not be submitted. Try again.'));
+    } finally {
+      setApiBusy(false);
+    }
+  };
+
+  /**
+   * Leave the identity run for the login screen, revoking the token it borrowed.
+   *
+   * The session exists so the submission has an owner; it is not the session the person will use,
+   * and leaving it live would put a second device in the trusted list for every new account.
+   */
+  const endIdentitySession = async () => {
+    const token = apiToken;
+    setApiToken(null);
+    setPendingPassword('');
+    setScreen('login');
+    if (token !== null) {
+      try {
+        await logoutAccount(token);
+      } catch {
+        // The token expires on its own; failing to revoke it must not block the sign-in screen.
+      }
+    }
+  };
+
+  /**
+   * The bell, loaded from the API each time the screen opens.
+   *
+   * Re-fetching on entry is deliberate: notifications are written by the server when something
+   * happens elsewhere (money protected, an agreement accepted), so a list fetched once at sign-in
+   * would be stale for the rest of the session.
+   */
+  useEffect(() => {
+    const token = apiToken;
+    if (screen !== 'notifications' || token === null) {
+      return;
+    }
+    let cancelled = false;
+    const load = async () => {
+      setNotificationsBusy(true);
+      try {
+        const result = await getNotifications(token);
+        if (cancelled) {
+          return;
+        }
+        setNotifications(result.notifications);
+        setUnreadNotifications(result.unread);
+        setNotificationsError('');
+      } catch (error) {
+        if (!cancelled) {
+          setNotificationsError(apiMessage(error, 'Could not load your notifications.'));
+        }
+      } finally {
+        if (!cancelled) {
+          setNotificationsBusy(false);
+        }
+      }
+    };
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [screen, apiToken]);
+
+  const handleReadNotification = async (notification: ApiNotification) => {
+    if (apiToken === null || notification.read) {
+      return;
+    }
+    try {
+      const result = await markNotificationRead(apiToken, notification.id);
+      setNotifications(current =>
+        current.map(item =>
+          item.id === result.notification.id ? result.notification : item,
+        ),
+      );
+      setUnreadNotifications(result.unread);
+      setNotificationsError('');
+    } catch (error) {
+      setNotificationsError(
+        apiMessage(error, 'That notification could not be marked as read.'),
+      );
+    }
+  };
+
+  const handleMarkAllNotificationsRead = async () => {
+    if (apiToken === null || notificationsBusy) {
+      return;
+    }
+    setNotificationsBusy(true);
+    try {
+      const result = await markAllNotificationsRead(apiToken);
+      setNotifications(current => current.map(item => ({ ...item, read: true })));
+      setUnreadNotifications(result.unread);
+      setNotificationsError('');
+    } catch (error) {
+      setNotificationsError(apiMessage(error, 'Could not mark them all as read.'));
+    } finally {
+      setNotificationsBusy(false);
     }
   };
 
@@ -1050,29 +1329,21 @@ function AppContent() {
           <Text
             accessibilityRole="alert"
             style={
-              codeMessage.startsWith('Sandbox verification')
-                ? styles.successMessage
-                : styles.errorMessage
+              codeTone === 'success' ? styles.successMessage : styles.errorMessage
             }>
             {codeMessage}
           </Text>
         )}
         <AuthPrimaryButton
           title="Verify account"
-          onPress={() => {
-            if (code.every(Boolean)) {
-              setCodeMessage('Sandbox verification complete. Your account is ready.');
-              setIdentityEntryScreen('verify');
-              setScreen('identity');
-            } else {
-              setCodeMessage('Enter the 6-digit code to continue.');
-            }
-          }}
+          busy={apiBusy}
+          onPress={() => handleVerifyAccount()}
         />
         <AuthLink
           title="Clear code fields"
           onPress={() => {
             setCode(['', '', '', '', '', '']);
+            setCodeTone('error');
             setCodeMessage('Sandbox mode does not send verification codes.');
           }}
         />
@@ -1213,9 +1484,15 @@ function AppContent() {
           }
           onPress={() => setIdentityDocumentUploaded(true)}
         />
+        {identityError !== '' && (
+          <Text accessibilityRole="alert" style={styles.errorMessage}>
+            {identityError}
+          </Text>
+        )}
         <AuthPrimaryButton
           title="Submit for verification"
-          onPress={() => setScreen('identity-review')}
+          busy={apiBusy}
+          onPress={() => handleSubmitIdentity()}
         />
         <AuthNote
           title="Your information is secure"
@@ -1227,23 +1504,36 @@ function AppContent() {
     content = (
       <AuthShell onBack={goBack} step="03 — 03">
         <Text style={styles.kicker}>IDENTITY VERIFICATION</Text>
-        <Text style={styles.authHeadline}>Verification in review</Text>
+        <Text style={styles.authHeadline}>
+          {identityStatus === 'VERIFIED'
+            ? 'Identity verified'
+            : 'Verification in review'}
+        </Text>
         <Text style={styles.authSub}>
-          We have received your identity details. We will notify you when the
-          review is complete.
+          {identityStatus === 'VERIFIED'
+            ? 'Your identity is confirmed. Protected payments are unlocked on this account.'
+            : 'We have received your identity details. We will notify you when the review is complete.'}
         </Text>
         <View style={styles.reviewCard}>
-          <Text style={styles.reviewStatus}>UNDER REVIEW</Text>
+          <Text style={styles.reviewStatus}>
+            {identityStatus === 'VERIFIED' ? 'VERIFIED' : 'UNDER REVIEW'}
+          </Text>
           <Text style={styles.reviewName}>{fullName}</Text>
           <Text style={styles.reviewDetail}>
             {identityDocumentUploaded
               ? 'Identity document received'
               : 'No document attached yet'}
           </Text>
+          {identityRejection !== '' && (
+            <Text accessibilityRole="alert" style={styles.reviewDetail}>
+              {identityRejection}
+            </Text>
+          )}
         </View>
         <AuthPrimaryButton
           title="Continue to login"
-          onPress={() => setScreen('login')}
+          busy={apiBusy}
+          onPress={() => endIdentitySession()}
         />
         <AuthNote
           title="You are all set for now"
@@ -2873,39 +3163,45 @@ function AppContent() {
         <View style={styles.sectionHeader}>
           <View>
             <Text style={styles.pageTitle}>Notifications</Text>
-            <Text style={styles.mutedText}>Stay up to date with your wallet.</Text>
+            <Text style={styles.mutedText}>
+              {unreadNotifications === 0
+                ? 'Stay up to date with your wallet.'
+                : `${unreadNotifications} unread`}
+            </Text>
           </View>
           <LinkButton
             title="Mark all read"
-            onPress={() => setNotificationRead(true)}
+            busy={notificationsBusy || unreadNotifications === 0}
+            onPress={() => handleMarkAllNotificationsRead()}
           />
         </View>
-        {notificationRead ? (
+        {notificationsError !== '' && (
+          <Text accessibilityRole="alert" style={styles.errorMessage}>
+            {notificationsError}
+          </Text>
+        )}
+        {notificationsBusy && notifications.length === 0 ? (
+          <View style={styles.notificationLoading}>
+            <ActivityIndicator color={colors.ink} />
+            <Text style={styles.mutedText}>Loading your notifications…</Text>
+          </View>
+        ) : notifications.length === 0 ? (
           <EmptyState
             title="You're all caught up"
             message="New payment updates and account messages will appear here."
           />
         ) : (
-          <>
+          notifications.map(item => (
             <NotificationRow
-              title="Payment successful"
-              detail="Your TANESCO bill payment was completed."
-              time="Today · 9:24 AM"
-              glyph="✓"
+              key={item.id}
+              title={item.title}
+              detail={item.body}
+              time={item.date}
+              glyph={item.icon}
+              unread={!item.read}
+              onPress={() => handleReadNotification(item)}
             />
-            <NotificationRow
-              title="Transfer sent"
-              detail="Your transfer to Asha Mushi is on its way."
-              time="Today · 8:16 AM"
-              glyph="↗"
-            />
-            <NotificationRow
-              title="Welcome to AirLipa"
-              detail="Your wallet is ready. Make your first payment today."
-              time="Yesterday · 10:30 AM"
-              glyph="✦"
-            />
-          </>
+          ))
         )}
         <SectionHeading title="Preferences" />
         <FeatureRow
@@ -3279,13 +3575,25 @@ function SecondaryButton({
   );
 }
 
-function LinkButton({ title, onPress }: { title: string; onPress: () => void }) {
+function LinkButton({
+  title,
+  onPress,
+  busy = false,
+}: {
+  title: string;
+  onPress: () => void;
+  /** Disabled while it works: the same link pressed twice is two writes, not one. */
+  busy?: boolean;
+}) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={title}
+      accessibilityState={{ busy, disabled: busy }}
+      disabled={busy}
       onPress={onPress}
       style={styles.linkButton}>
+      {busy && <ActivityIndicator size="small" color={colors.blue} />}
       <Text style={styles.linkText}>{title}</Text>
     </Pressable>
   );
@@ -4858,19 +5166,30 @@ function SettingToggle({ title, detail }: { title: string; detail: string }) {
   );
 }
 
+/**
+ * One notification.
+ *
+ * Unread rows are tappable and say so twice — the dot and the accessibility label — because a state
+ * carried by colour alone is invisible to a screen reader and easy to miss in sunlight. Once read,
+ * the row stops being a button rather than becoming one that does nothing.
+ */
 function NotificationRow({
   title,
   detail,
   time,
   glyph,
+  unread = false,
+  onPress,
 }: {
   title: string;
   detail: string;
   time: string;
   glyph: string;
+  unread?: boolean;
+  onPress?: () => void;
 }) {
-  return (
-    <View style={styles.notificationRow}>
+  const body = (
+    <>
       <View style={styles.notificationGlyph}>
         <Text style={styles.featureGlyph}>{glyph}</Text>
       </View>
@@ -4879,7 +5198,23 @@ function NotificationRow({
         <Text style={styles.rowDetail}>{detail}</Text>
         <Text style={styles.helperText}>{time}</Text>
       </View>
-    </View>
+      {unread && <View style={styles.notificationUnreadDot} testID="notification-unread" />}
+    </>
+  );
+
+  if (onPress === undefined || !unread) {
+    return <View style={styles.notificationRow}>{body}</View>;
+  }
+
+  return (
+    <Pressable
+      accessibilityLabel={`${title}, unread`}
+      accessibilityRole="button"
+      accessibilityHint="Marks this notification as read"
+      onPress={onPress}
+      style={styles.notificationRow}>
+      {body}
+    </Pressable>
   );
 }
 
@@ -6290,6 +6625,9 @@ const styles = StyleSheet.create({
   },
   linkButton: {
     alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     paddingHorizontal: 10,
     paddingVertical: 11,
   },
@@ -7092,6 +7430,19 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.border,
     paddingVertical: 14,
     gap: 10,
+  },
+  notificationLoading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 18,
+  },
+  notificationUnreadDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.blue,
+    marginTop: 6,
   },
   notificationGlyph: {
     width: 34,

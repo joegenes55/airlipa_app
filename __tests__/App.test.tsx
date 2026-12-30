@@ -21,6 +21,20 @@ jest.mock('react-native-safe-area-context', () =>
 
 jest.useFakeTimers();
 
+/**
+ * Seed timestamps are relative to the clock, not pinned to a date.
+ *
+ * The dashboard groups entries into 'Today' and 'Yesterday', so a fixture written as
+ * '2026-12-28T06:24:00Z' starts reading as an old date the following morning and the suite fails on
+ * the calendar rather than on the code.
+ */
+function hoursAgo(days: number, hour: number, minute: number): string {
+  const when = new Date();
+  when.setDate(when.getDate() - days);
+  when.setHours(hour, minute, 0, 0);
+  return when.toISOString();
+}
+
 const sandboxTransactions = [
   {
     id: 'TX-28491',
@@ -31,7 +45,7 @@ const sandboxTransactions = [
     kind: 'bill',
     status: 'Completed',
     date: 'Today, 9:24 AM',
-    at: '2026-12-28T06:24:00Z',
+    at: hoursAgo(0, 9, 24),
   },
   {
     id: 'TX-28487',
@@ -42,7 +56,7 @@ const sandboxTransactions = [
     kind: 'sent',
     status: 'Completed',
     date: 'Today, 8:16 AM',
-    at: '2026-12-28T05:16:00Z',
+    at: hoursAgo(0, 8, 16),
   },
   {
     id: 'TX-28452',
@@ -53,7 +67,7 @@ const sandboxTransactions = [
     kind: 'sent',
     status: 'Processing',
     date: 'Yesterday, 4:40 PM',
-    at: '2026-12-27T13:40:00Z',
+    at: hoursAgo(1, 16, 40),
   },
   {
     id: 'TX-28396',
@@ -64,7 +78,7 @@ const sandboxTransactions = [
     kind: 'deposit',
     status: 'Completed',
     date: 'Yesterday, 11:02 AM',
-    at: '2026-12-27T08:02:00Z',
+    at: hoursAgo(1, 11, 2),
   },
 ];
 
@@ -76,8 +90,14 @@ const apiResponse = (payload: unknown, status = 200) =>
   }) as Response;
 
 let apiFetch: jest.SpyInstance;
+/** Refuse the next sign-in the way the API refuses an account whose email is unconfirmed. */
+let refuseLogin = false;
+/** Answer the identity submission with the API's 'you are already verified' conflict. */
+let identityAlreadyVerified = false;
 
 beforeEach(() => {
+  refuseLogin = false;
+  identityAlreadyVerified = false;
   let balance = 482500;
   let transactions = [...sandboxTransactions];
   let user = {
@@ -86,6 +106,44 @@ beforeEach(() => {
     email: 'neema@example.com',
     phone: '+255754000111',
   };
+  /*
+   * The API refuses a sign-in for an address that has not confirmed its code. The fixture account
+   * is already verified, so sign-in works anywhere in the suite; the tests that need the refusal
+   * empty this list first.
+   */
+  const verifiedEmails: string[] = ['+255754000111', 'neema@example.com'];
+  let identitySubmission: Record<string, unknown> = {
+    status: 'UNSUBMITTED',
+    verified: false,
+    can_submit: true,
+  };
+  /** The bell, as the server holds it: one unread and one already read. */
+  let notifications = [
+    {
+      id: 12,
+      type: 'payment',
+      title: 'Money is protected',
+      body: 'TZS 100,000 is held for "Refurbished laptop".',
+      icon: '▣',
+      data: { reference: 'PP-4F7K-2Q', state: 'FUNDED_PROTECTED' },
+      read: false,
+      read_at: null,
+      at: new Date().toISOString(),
+      date: '1 minute ago',
+    },
+    {
+      id: 11,
+      type: 'security',
+      title: 'New device signed in',
+      body: 'AirLipa on iPhone',
+      icon: '⌾',
+      data: {},
+      read: true,
+      read_at: new Date().toISOString(),
+      at: new Date().toISOString(),
+      date: 'Yesterday',
+    },
+  ];
 
   apiFetch = jest.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input.toString();
@@ -99,16 +157,58 @@ beforeEach(() => {
       transactions,
     });
 
-    if (url.endsWith('/register') || url.endsWith('/login')) {
-      if (url.endsWith('/register')) {
-        balance = 0;
-        transactions = [];
-        user = {
-          ...user,
-          name: String(body.name),
-          email: String(body.email),
-          phone: String(body.phone),
+    if (url.endsWith('/register')) {
+      /*
+       * The documented shape: one message, no token. The account is not usable until the emailed
+       * code is confirmed, so the app has to sign in afterwards rather than assume a session.
+       */
+      balance = 0;
+      transactions = [];
+      user = {
+        ...user,
+        name: String(body.name),
+        email: String(body.email),
+        phone: String(body.phone),
+      };
+      return apiResponse(
+        { message: 'If the address is eligible, an email verification code has been sent.' },
+        201,
+      );
+    }
+    if (url.endsWith('/verification/email/verify')) {
+      verifiedEmails.push(String(body.email));
+      return apiResponse({ message: 'Email verified.' });
+    }
+    if (url.endsWith('/identity')) {
+      if (init?.method === 'POST' && identityAlreadyVerified) {
+        return apiResponse(
+          {
+            message: 'This identity is already verified.',
+            code: 'IDENTITY_ALREADY_VERIFIED',
+          },
+          409,
+        );
+      }
+      if (init?.method === 'POST') {
+        // Review is asynchronous in the fixture: the submission lands as PENDING, not VERIFIED.
+        identitySubmission = {
+          ...body,
+          status: 'PENDING',
+          verified: false,
+          can_submit: false,
+          national_id_masked: `••••${String(body.national_id ?? '').slice(-4)}`,
+          submitted_at: '2026-12-30T09:00:00+00:00',
         };
+        return apiResponse({ identity: identitySubmission }, 201);
+      }
+      return apiResponse({ identity: identitySubmission });
+    }
+    if (url.endsWith('/login')) {
+      if (refuseLogin || !verifiedEmails.includes(String(body.identifier))) {
+        return apiResponse(
+          { message: 'Verify your email address first.', code: 'email_not_verified' },
+          403,
+        );
       }
       return apiResponse({ ...dashboard(), token: 'sandbox-test-token' });
     }
@@ -123,6 +223,26 @@ beforeEach(() => {
     }
     if (url.endsWith('/logout')) {
       return apiResponse({ message: 'Signed out.' });
+    }
+
+    const unreadCount = () => notifications.filter(item => !item.read).length;
+    if (url.endsWith('/notifications')) {
+      return apiResponse({ notifications, unread: unreadCount() });
+    }
+    if (url.endsWith('/notifications/read-all')) {
+      notifications = notifications.map(item => ({ ...item, read: true }));
+      return apiResponse({ message: 'All notifications read.', unread: 0 });
+    }
+    const readMatch = url.match(/\/notifications\/(\d+)\/read$/);
+    if (readMatch !== null) {
+      const id = Number(readMatch[1]);
+      notifications = notifications.map(item =>
+        item.id === id ? { ...item, read: true, read_at: new Date().toISOString() } : item,
+      );
+      return apiResponse({
+        notification: notifications.find(item => item.id === id),
+        unread: unreadCount(),
+      });
     }
 
     const kind = url.endsWith('/wallet/deposits')
@@ -173,7 +293,9 @@ beforeEach(() => {
         kind,
         status: 'Simulated',
         date: 'Just now',
-        at: '2026-12-28T12:00:00Z',
+        // Relative to the clock for the same reason the seeds are: this entry has to land in
+        // 'Today' whatever day the suite runs on.
+        at: new Date().toISOString(),
       };
       transactions = [transaction, ...transactions];
       return apiResponse({ transaction, wallet: { balance, currency: 'TZS' } }, 201);
@@ -205,7 +327,7 @@ async function renderApp() {
 async function settleWorkingAction() {
   await ReactTestRenderer.act(async () => {
     jest.advanceTimersByTime(1000);
-    for (let tick = 0; tick < 4; tick += 1) {
+    for (let tick = 0; tick < 12; tick += 1) {
       await Promise.resolve();
     }
   });
@@ -416,6 +538,9 @@ async function completeRegistration(renderer: ReactTestRenderer.ReactTestRendere
     await setField(renderer, `Verification code digit ${index}`, '1');
   }
   await pressButton(renderer, 'Verify account');
+  // The identity gate is the API's: it will not accept a submission without these three fields.
+  await setField(renderer, 'National ID number', '19900101-12345-67890-12');
+  await setField(renderer, 'Date of birth', '01 / 01 / 1990');
 }
 
 test('renders correctly', async () => {
@@ -478,6 +603,100 @@ test('completes identity review and returns to login', async () => {
   await pressButton(renderer, 'Continue to login');
   await submitCredentials(renderer);
   expect(containsText(renderer, 'Habari, Neema')).toBe(true);
+});
+
+test('the emailed code goes to the API, and the account signs in behind it', async () => {
+  const renderer = await renderApp();
+  await goToLogin(renderer);
+  await completeRegistration(renderer);
+
+  // The code is checked by the server; the screen used to believe any six digits.
+  expect(apiFetch).toHaveBeenCalledWith(
+    expect.stringContaining('/verification/email/verify'),
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ email: 'neema@example.com', code: '111111' }),
+    }),
+  );
+  /*
+   * Registration hands back no token — the account is not usable until the address is confirmed —
+   * so the sign-in that follows the code is what makes the identity submission possible.
+   */
+  expect(apiFetch).toHaveBeenCalledWith(
+    expect.stringContaining('/login'),
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({
+        identifier: 'neema@example.com',
+        password: 'password123',
+        device_name: 'AirLipa on iPhone',
+        platform: 'ios',
+      }),
+    }),
+  );
+  expect(showsText(renderer, 'Verify your identity')).toBe(true);
+});
+
+test('the identity submission is the API document, with the date the API expects', async () => {
+  const renderer = await renderApp();
+  await goToLogin(renderer);
+  await completeRegistration(renderer);
+  await pressButton(renderer, 'Submit for verification');
+
+  expect(apiFetch).toHaveBeenCalledWith(
+    expect.stringContaining('/identity'),
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({
+        full_name: 'Neema Joseph',
+        // Typed as DD / MM / YYYY and sent as ISO; the server stores a date, not a guess.
+        national_id: '19900101-12345-67890-12',
+        date_of_birth: '1990-01-01',
+        document_type: 'NATIONAL_ID',
+      }),
+    }),
+  );
+  // The fixture answers PENDING: review is asynchronous, and the screen says so.
+  expect(showsText(renderer, 'Verification in review')).toBe(true);
+  expect(containsText(renderer, 'UNDER REVIEW')).toBe(true);
+});
+
+test('a verified identity is reported as verified rather than left under review', async () => {
+  const renderer = await renderApp();
+  await goToLogin(renderer);
+  await completeRegistration(renderer);
+  identityAlreadyVerified = true;
+  await pressButton(renderer, 'Submit for verification');
+
+  // 409 IDENTITY_ALREADY_VERIFIED is not a failure to show: the person is verified.
+  expect(showsText(renderer, 'Identity verified')).toBe(true);
+  expect(containsText(renderer, 'Protected payments are unlocked')).toBe(true);
+});
+
+test('an account that has not confirmed its email is sent to the code screen, not told it is wrong', async () => {
+  refuseLogin = true;
+  const renderer = await renderApp();
+  await login(renderer);
+
+  expect(containsText(renderer, 'Habari, Neema')).toBe(false);
+  // A refusal the person can act on: the code screen, not "wrong password".
+  expect(showsText(renderer, 'Sandbox verification')).toBe(true);
+  expect(containsText(renderer, 'wrong password')).toBe(false);
+});
+
+test('the identity run does not leave a second session behind', async () => {
+  const renderer = await renderApp();
+  await goToLogin(renderer);
+  await completeRegistration(renderer);
+  await pressButton(renderer, 'Submit for verification');
+  await pressButton(renderer, 'Continue to login');
+
+  // The token borrowed for the submission is revoked on the way out, so the trusted-device list
+  // does not gain an entry for every account that is created.
+  expect(apiFetch).toHaveBeenCalledWith(
+    expect.stringContaining('/logout'),
+    expect.objectContaining({ method: 'POST' }),
+  );
 });
 
 test('sends a transfer through review and confirmation', async () => {
@@ -2070,6 +2289,63 @@ test('the dock and header reach send, notifications and account', async () => {
   expect(containsText(renderer, 'Log out')).toBe(true);
 });
 
+test('the bell lists what the API holds, and an unread row reads on tap', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Notifications');
+
+  expect(containsText(renderer, 'Money is protected')).toBe(true);
+  expect(containsText(renderer, 'TZS 100,000 is held for')).toBe(true);
+  expect(containsText(renderer, '1 unread')).toBe(true);
+  // Two rows, one dot: the read row is not marked and not pressable.
+  expect(hostNodes(renderer, 'notification-unread').length).toBe(1);
+  expect(hasButton(renderer, 'New device signed in, unread')).toBe(false);
+
+  await pressAndSettle(renderer, 'Money is protected, unread');
+
+  expect(apiFetch).toHaveBeenCalledWith(
+    expect.stringContaining('/notifications/12/read'),
+    expect.objectContaining({ method: 'POST' }),
+  );
+  // Nothing is left unread, so the screen stops offering a row to press.
+  expect(hostNodes(renderer, 'notification-unread').length).toBe(0);
+  expect(hasButton(renderer, 'Money is protected, unread')).toBe(false);
+});
+
+test('marking everything read is the API call, not a local flag', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  await pressButton(renderer, 'Notifications');
+  await pressAndSettle(renderer, 'Mark all read');
+
+  expect(apiFetch).toHaveBeenCalledWith(
+    expect.stringContaining('/notifications/read-all'),
+    expect.objectContaining({ method: 'POST' }),
+  );
+  expect(hostNodes(renderer, 'notification-unread').length).toBe(0);
+  // With nothing unread there is nothing to mark, so the control goes quiet rather than firing twice.
+  const markAll = renderer.root
+    .findAllByProps({ accessibilityLabel: 'Mark all read' })
+    .find(node => typeof node.props.onPress === 'function');
+  expect(markAll?.props.accessibilityState).toEqual({ busy: true, disabled: true });
+});
+
+test('a bell that cannot be loaded says so instead of showing invented rows', async () => {
+  const renderer = await renderApp();
+  await login(renderer);
+  const original = apiFetch.getMockImplementation()!;
+  apiFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+    if (String(input).endsWith('/notifications')) {
+      return apiResponse({ message: 'Notifications are unavailable.', code: 'POLICY_NOT_SATISFIED' }, 422);
+    }
+    return original(input, init);
+  });
+
+  await pressButton(renderer, 'Notifications');
+  expect(containsText(renderer, 'Notifications are unavailable.')).toBe(true);
+  expect(containsText(renderer, 'Money is protected')).toBe(false);
+});
+
 test('protected payments keep the dominant slot on the dashboard', async () => {
   const renderer = await renderApp();
   await login(renderer);
@@ -2426,6 +2702,8 @@ test('the onboarding run carries no dock, and signing in brings it back', async 
   }
   await pressButton(renderer, 'Verify account');
   expect(docked()).toBe(0);
+  await setField(renderer, 'National ID number', '19900101-12345-67890-12');
+  await setField(renderer, 'Date of birth', '01 / 01 / 1990');
   await pressButton(renderer, 'Submit for verification');
   expect(docked()).toBe(0);
   await pressButton(renderer, 'Continue to login');
